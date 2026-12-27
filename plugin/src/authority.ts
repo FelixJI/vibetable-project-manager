@@ -1,5 +1,7 @@
 import { PluginCapabilityError, type DataSnapshot, type DataSnapshotPosition, type DataSnapshotRequest, type DataVersion, type JsonObject, type JsonValue, type SurfaceCapabilities, type SurfaceModelStatus, type TransactionApplied, type TransactionPlan, type TransactionPreview, type TransactionStatus, type TransactionUnknown } from "@vibetable/plugin-sdk";
-import { catalogGuards, catalogPreviewSources, catalogRequestSources, PendingCatalogError, verifyCatalogRequest } from "./catalog-read.ts";
+import { catalogGuards, catalogPreviewSources, catalogRequestSources, isCatalogReview, PendingCatalogError, verifyCatalogRequest } from "./catalog-read.ts";
+import { buildCatalogReview, verifyCatalogBoundary, type CatalogReview } from "./catalog-review.ts";
+import type { OverviewWorkspaceSnapshot } from "./workspace.ts";
 import { decodePrice } from "./domain/price.ts";
 import { calendarDate } from "./domain/dates.ts";
 import { MODEL_DECLARATION, TRANSACTIONS_DECLARATION, validateDeclarations } from "./domain/binding.ts";
@@ -183,6 +185,7 @@ export class Authority {
     if (this.model?.status !== "completed") throw new Error("模型未完整绑定，不能登记业务规则");
     const result = await this.api.transaction.configure({ declaration: TRANSACTIONS_DECLARATION });
     this.rulesReady = result?.status === "configured" && result.modelId === TRANSACTIONS_DECLARATION.modelId && result.version === TRANSACTIONS_DECLARATION.version;
+    if (this.rulesReady && this.preview && isCatalogReview(this.preview.plan)) await this.checkCatalogPreview(this.preview);
     return this.rulesReady;
   }
   /** 实体的授权表与字段映射（唯一来源 entityProjection）：行读取与 data.versions 探针共用。 */
@@ -285,6 +288,30 @@ export class Authority {
     if ("error" in result) throw result.error;
     return result.value;
   }
+  // 核对结果只附着在本会话那一份宿主预览上。换请求、冷开或撤下预览都不复用其展示。
+  private catalogChecks = new WeakMap<TransactionPreview, {snapshot: OverviewWorkspaceSnapshot; review: CatalogReview}>();
+  get catalogReview(): CatalogReview | undefined {
+    return this.ready && this.preview ? this.catalogChecks.get(this.preview)?.review : undefined;
+  }
+  private async checkCatalogPreview(candidate: TransactionPreview, previous?: OverviewWorkspaceSnapshot): Promise<void> {
+    const {pending, preview, model, lookupSequence} = this;
+    const current = () => this.pending === pending && this.preview === preview && this.lookupSequence === lookupSequence &&
+      this.model === model && this.ready && !this.catalogPreviewBlocked;
+    const changed = () => new PendingCatalogError("核对期间资料或原请求状态已变化，请核验保存结果。");
+    try {
+      const known = this.catalogChecks.get(candidate);
+      const snapshot = await verifyCatalogRequest(this, candidate, catalogPreviewSources(candidate), previous ?? known?.snapshot);
+      const review = buildCatalogReview(candidate, snapshot.rows);
+      if (known && !samePlanValue(known.review, review)) throw new Error("关联资料已变化，请重新核对。");
+      if (!current()) throw changed();
+      this.catalogChecks.set(candidate, {snapshot, review});
+    } catch (cause) {
+      if (!current()) throw changed();
+      this.preview = null;
+      throw new PendingCatalogError("原请求的资料核对未通过。" + readFailureMessage(cause) +
+        " 可核验保存结果，排除问题后刷新预览，或确认未提交后放弃预览。", {cause});
+    }
+  }
   async prepare(plan: TransactionPlan): Promise<TransactionStatus> {
     if (!this.ready) throw new Error("模型或规则未就绪，请在设置中完成原生确认");
     if (this.pending) throw new Error("存在待核验事务；先查询原请求，禁止重复提交");
@@ -314,6 +341,10 @@ export class Authority {
       if (!samePlanValue(plan, result.plan)) this.blockCatalog("物料清单与宿主预览计划不一致。");
       this.verifyMaterialPreview(result);
       await this.checkMaterials(verifyMaterials);
+    }
+    if (isCatalogReview(plan) || isCatalogReview(result.plan)) {
+      if (!samePlanValue(plan, result.plan)) this.blockCatalog("宿主返回的建档或条款计划与本次请求不一致。");
+      await this.checkCatalogPreview(result);
     }
     this.preview = result;
     return result;
@@ -386,6 +417,7 @@ export class Authority {
     if (isFreezePlan(preview.plan)) await this.recheckFreeze(preview.plan, requestId);
     if (hasBudgetPackageScope(preview.plan))
       await this.recheckBudgetScope(requestId, () => readBudgetPlanScope(this, preview.plan));
+    if (isCatalogReview(preview.plan)) await this.checkCatalogPreview(preview);
     // ① 持久化边界：submitted 标识落盘失败发生在发送之前——没有任何提交被发出；预览保留在内存，可再次确认。
     //    这是本地存储路径（独立阶段错误），无论错误码是否在宿主拒绝目录内都不能按宿主 commit 解释。
     try { await this.api.storage.set(PENDING_KEY, {requestId, phase:"submitted"}); }
@@ -477,13 +509,16 @@ export class Authority {
     const catalog = catalogPreviewSources(current);
     if (this.catalogPreviewBlocked) throw new PendingCatalogError("原预览的资料已失效，请放弃预览，重读资料后重新办理。");
     const materialList = isMaterialListPlan(current.plan);
+    let catalogSnapshot: OverviewWorkspaceSnapshot | undefined;
     if (catalog.length) {
       try {
-        // 清单没有关联写和旧行守卫，下方与全工作区容量一起重读物料并核对编号。
         if (materialList) this.verifyMaterialPreview(current);
-        else await verifyCatalogRequest(this, current, catalog);
-      }
-      catch (error) {
+        else {
+          catalogSnapshot = await verifyCatalogRequest(this, current, catalog);
+          if (isCatalogReview(current.plan)) buildCatalogReview(current, catalogSnapshot.rows);
+        }
+      } catch (error) {
+        this.checkLookup(sequence, pending, current);
         const detail = readFailureMessage(error);
         throw new PendingCatalogError(`原请求的资料核对未通过。${detail} 可核验保存结果，确认未提交后可放弃预览。`, { cause:error });
       }
@@ -529,6 +564,7 @@ export class Authority {
       this.verifyMaterialPreview(refreshed);
       await this.checkMaterials(verifyMaterials);
     }
+    if (isCatalogReview(refreshed.plan)) await this.checkCatalogPreview(refreshed, catalogSnapshot);
     this.preview = refreshed;
     return refreshed;
   }
@@ -540,8 +576,14 @@ export class Authority {
     if (sameRequest(original, next)) {
       if (isMaterialListPlan(original.plan) && !samePlanValue(original.newIds, next.newIds))
         this.blockCatalog("物料清单的新增记录标识已变化。");
+      if (isCatalogReview(original.plan)) {
+        if (!samePlanValue(original.newIds, next.newIds)) this.blockCatalog("原计划的新增记录标识已变化。");
+        try { verifyCatalogBoundary(next); }
+        catch (error) { this.blockCatalog(readFailureMessage(error)); }
+      }
       if (catalog.length && (!samePlanValue(catalogGuards(original), catalogGuards(next)) ||
-          catalog.some(key => !samePlanValue(original.model.bindings[key], next.model.bindings[key]))))
+          [...catalog, ...original.plan.operations.map(op => op.entity)].some(key =>
+            !samePlanValue(original.model.bindings[key], next.model.bindings[key]))))
         this.blockCatalog("原预览涉及的记录、版本或绑定已变化。");
       return;
     }
@@ -557,9 +599,9 @@ export class Authority {
     let result: TransactionStatus;
     try { result = await this.api.transaction.status({requestId}); }
     catch (error) {
-      // 例如宿主判定计划已失效。旧签发内容不再用于确认，保留原请求供再次核验。
+      // 无法核实宿主原请求时，撤下旧业务内容，保留原请求供再次核验。
       if (sequence === this.lookupSequence && this.pending === pending && this.preview &&
-          (isFreezePlan(this.preview.plan) || isMaterialListPlan(this.preview.plan)))
+          (isFreezePlan(this.preview.plan) || isCatalogReview(this.preview.plan) || isMaterialListPlan(this.preview.plan)))
         this.preview = null;
       throw error;
     }
@@ -574,6 +616,7 @@ export class Authority {
           this.verifyMaterialPreview(result);
           await this.checkMaterials(() => readMaterialCapacity(this, result.plan));
         }
+        if (this.preview && this.ready && isCatalogReview(result.plan)) await this.checkCatalogPreview(this.preview);
       } else {
         // 内存仍锁定为 submitted、但宿主对同一请求再次确认 prepared：只有本会话持有未写入的正面证据（取消凭据 / 目录拒绝）才重试写回；
         // 真实 unknown / 未回执的记录没有这份证据，不因状态查询降回 prepared（只允许查询，不自行重提）。
@@ -628,6 +671,7 @@ export class Authority {
     this.preview = this.catalogBlocked ? null : preview;
     this.confirmed = true;
     this.cancelProof = null;
+    if (this.preview && isCatalogReview(this.preview.plan)) await this.checkCatalogPreview(this.preview);
   }
   /** 内存锁定为 submitted（宿主正向证据一到，本会话立即不能放弃 / 提交）；落盘由调用方随后完成。 */
   private lockSubmitted(requestId: string): void {

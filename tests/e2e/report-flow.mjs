@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { assertDraftMode, checkRegistrationDraftExit, awaitPreparedRequestId, logicalRows, physicalFields } from "./delivery-flow.mjs";
+import { checkBusinessPreview, verifySpecialPreview } from "./business-preview.mjs";
 
 const CUTOFF = "2026-12-31";
 const START = "2026-12-25";
@@ -19,6 +20,7 @@ const fields = {
   delivery_sources: ["owner_line", "quantity", "instruction_source"],
   invoice_requests: ["request_no"], invoice_request_lines: ["request"], invoice_request_sources: ["request_line", "quantity"],
   actual_invoices: ["invoice_no"], standard_terms: ["package", "basis_reference"], terms_drafts: ["package", "basis_reference"],
+  special_terms: ["package", "basis_reference"],
   budget_profiles: ["label", "version_key", "revision", "state", "basis", "month", "currency", "tax_basis", "display_unit", "cutoff"],
   budget_estimates: ["profile", "kind", "period_minor", "month", "currency", "project", "package", "material", "basis"],
   report_editions: ["title", "template", "template_version", "data_version", "artifact_id", "part_count"],
@@ -105,13 +107,20 @@ export async function runReportFlow({
     });
   }
 
+  const inspect = (preview, step) => checkBusinessPreview({ page, frame, owner, expectation }, preview, step);
+  const reviewFor = step => verifyCatalogReferences && step ? async requestId => {
+    const preview = await observed(reply => reply.result?.requestId === requestId && reply.result.status === "prepared");
+    await inspect(preview, step);
+  } : undefined;
+
   async function commit(button, returnToProjects = true) {
     await at(button).click();
     const requestId = await awaitPreparedRequestId(frame);
     if (verifyCatalogReferences && button === "terms-save")
       await refreshLinkedPreview(requestId, "packages", ids.pkg, "draft");
     const marker = Date.now();
-    await confirmTransaction(false, { returnToProjects });
+    const review = reviewFor(({ "terms-save": "standard-draft", "terms-confirm": "standard-confirm" })[button]);
+    await confirmTransaction(false, { returnToProjects, review });
     const applied = await observed(reply => reply.result?.requestId === requestId && reply.result.status === "applied", marker);
     assert.equal(applied.workspaceId, workspace.workspaceId);
     assert.equal(applied.receipt.status, "applied");
@@ -124,7 +133,8 @@ export async function runReportFlow({
   }
 
   async function newMaster(entity, key, values) {
-    await saveRecord(entity, values);
+    const review = reviewFor(({ "QA7-P": "project", "QA7-PKG": "package" })[values.code]);
+    await saveRecord(entity, values, { review });
     return (await find(entity, item => item[key] === values[key])).id;
   }
 
@@ -222,6 +232,7 @@ export async function runReportFlow({
     assert.equal(op.values[field], null);
     if (field === "customer") await refreshLinkedPreview(requestId, "parties", ids.customer, "customer");
     else await frame.locator('[data-section="settings"]').click();
+    await reviewFor(field === "customer" ? "empty-customer" : "empty-basis")?.(requestId);
     await at("transaction-discard").click();
     await settle();
     await frame.locator('[data-section="projects"]').click();
@@ -512,7 +523,11 @@ export async function runReportFlow({
     await at("terms-g5").setChecked(true);
     const termsDraft = await commit("terms-save");
     await at("terms-draft").selectOption(termsDraft.newIds.terms_drafts.draft);
-    if (verifyCatalogReferences) await previewEmptyBasis(termsDraft.newIds.terms_drafts.draft);
+    if (verifyCatalogReferences) {
+      const draft = termsDraft.newIds.terms_drafts.draft;
+      await previewEmptyBasis(draft);
+      await verifySpecialPreview({ frame, draft, ids, observed, settle, expectation, rows, inspect });
+    }
     await commit("terms-confirm");
     const terms = await find("standard_terms", row => row.package === ids.pkg);
     assert.equal(terms.basis_reference, ids.agreement);

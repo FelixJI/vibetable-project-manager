@@ -16,17 +16,31 @@ export function recordSources(entity: string): string[] {
 
 const isRecord = (key: string) => EDITABLE_ENTITIES.some(entity => entity === key);
 
+const termsEntities = ["terms_drafts", "standard_terms", "special_terms", "standard_stages", "special_stages"];
+
+/** 单行清单的临时标识属于清单入口。跟进里程碑只写日期和依据，包件建档必填所属项目。 */
+export function isCatalogReview(plan: TransactionPlan): boolean {
+  const [op] = plan.operations;
+  if (plan.operations.some(item => termsEntities.includes(item.entity))) return true;
+  if (plan.operations.length !== 1 || !isRecord(op.entity)) return false;
+  if (op.kind === "create") return op.entity !== "materials" || op.tempId === "record";
+  return op.kind === "update" && (op.entity !== "packages" || Object.hasOwn(op.values, "project"));
+}
+
 /** 只识别建档和条款计划，其他面板即使写到某个共用实体，也不能套用这里的恢复条件。 */
 export function catalogRequestSources(plan: TransactionPlan): string[] {
   if (!plan.operations.length) return [];
   if (plan.operations.every(op => isRecord(op.entity))) {
-    // 跟进页的里程碑只更新包件日期与依据，不读取建档表单的合同归属。建档包件必填 project。
-    return [...new Set(plan.operations.flatMap(op =>
-      op.entity === "packages" && op.kind === "update" && !Object.hasOwn(op.values, "project")
-        ? ["packages"] : recordSources(op.entity)))];
+    // 预览不依赖表单的候选列表或历史详情。旧关联的反向更新另由 effects 定位。
+    const sources = new Set<string>();
+    for (const op of plan.operations) {
+      sources.add(op.entity);
+      if ("values" in op) for (const field of editableFields(op.entity))
+        if (field.relation && op.values[field.key] != null) sources.add(field.relation.entity);
+    }
+    return [...sources];
   }
-  if (plan.operations.some(op => op.entity === "terms_drafts") && plan.operations.every(op =>
-    ["terms_drafts", "standard_terms", "special_terms", "standard_stages", "special_stages"].includes(op.entity))) {
+  if (plan.operations.every(op => termsEntities.includes(op.entity))) {
     const sources = ["terms_drafts", "packages"];
     if (plan.operations.some(op => "values" in op && op.values.basis_reference)) sources.push("agreements");
     return sources;
@@ -56,10 +70,13 @@ export class PendingCatalogError extends Error {}
 
 /** 冷重开从宿主取得原计划和关联更新。写入 effects 并不包含全部引用表。
  * 不把重读的新守卫写回计划，也不假设能在本地证明宿主一定会接受原请求。 */
-export async function verifyCatalogRequest(authority: Authority, original: TransactionPreview, sources: readonly string[]): Promise<void> {
-  const { rows, projections } = await readWorkspace(authority, sources);
-  for (const key of sources) {
-    const projection = projections[key], prior = original.model.bindings[key];
+export async function verifyCatalogRequest(authority: Authority, original: TransactionPreview, sources: readonly string[],
+  previous?: OverviewWorkspaceSnapshot): Promise<OverviewWorkspaceSnapshot> {
+  const snapshot = await readWorkspace(authority, sources, previous);
+  const { rows, projections } = snapshot;
+  // 确认条款的新增表只核实绑定，不把旧版本与历史阶段读成新计划。
+  for (const key of new Set([...sources, ...original.plan.operations.map(op => op.entity)])) {
+    const projection = projections[key] ?? authority.projection(key), prior = original.model.bindings[key];
     if (prior?.tableId !== projection.collection ||
         Object.entries(projection.fields).some(([field, id]) => field !== "id" && prior.fields[field] !== id))
       throw new Error("原请求的工作区绑定已变化。");
@@ -89,6 +106,7 @@ export async function verifyCatalogRequest(authority: Authority, original: Trans
         throw new Error("依据合同币种已变化。");
     }
   }
+  return snapshot;
 }
 
 type FormControl = HTMLInputElement | HTMLSelectElement;

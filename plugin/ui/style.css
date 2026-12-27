@@ -290,6 +290,29 @@ td button + button { margin-inline-start: 6px; }
 #reports select[multiple] { min-height: 90px; }
 #report-file-state, #report-edition-state { margin: 0; }
 #report-preview-panel { min-width: 0; border-block: 1px solid var(--pmvt-rule); padding-block: var(--pmvt-gap); }
+
+#pending-catalog {
+  min-width: 0;
+  margin-block: var(--pmvt-gap);
+  padding: var(--pmvt-gap);
+  border: 1px solid var(--pmvt-rule);
+  overflow-wrap: anywhere;
+}
+#pending-catalog :is(h4, h5, p, ol) { margin: 0 0 6px; }
+#pending-catalog dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 8px 14px;
+  margin-block: 10px;
+}
+#pending-catalog dl > div { min-width: 0; }
+#pending-catalog dt { color: var(--vt-plugin-text-muted); font-size: 12px; }
+#pending-catalog dd { margin: 0; }
+#pending-catalog :is(dd, li, p) { white-space: pre-wrap; }
+#pending-catalog ol { padding-inline-start: 1.5rem; }
+#pending-catalog li { padding-block: 5px; border-top: 1px solid var(--pmvt-rule); }
+#pending-catalog details { padding-block: 6px 0; border: 0; }
+
 #pending-report { min-width: 0; margin-block: var(--pmvt-gap); padding: var(--pmvt-gap); border: 1px solid var(--pmvt-rule); }
 #pending-report :is(h4, .report-review-title) { margin: 0 0 6px; overflow-wrap: anywhere; }
 .report-review-title { font-size: 1.08em; font-weight: 650; }

@@ -8,6 +8,7 @@ import { JSDOM, VirtualConsole } from "jsdom";
 import { managerHost, managerTransport } from "./helpers/manager-host.mjs";
 import { base as lookupBase, document as lookupDocument, line as lookupLine, row as lookupRow } from "./helpers/overview-fixture.mjs";
 import { transaction } from "../plugin/src/delivery-writes.ts";
+import { catalogPlan } from "../plugin/src/catalog.ts";
 import { freezeEdition } from "../plugin/src/reports/editions.ts";
 import { buildBudgetReport } from "../plugin/src/reports/budget.ts";
 import { confirmStandardTermsPlan } from "../plugin/src/domain/terms.ts";
@@ -2162,9 +2163,11 @@ test("包件拒读后冷重开仍按原请求核对，恢复读取前不可刷�
   await loadTermsHistory(first);
   first.type(first.$("terms-note"), "原草稿备注");
   first.click(first.$("terms-save")); await flush(8);
+  assert.match(catalogReview(first).textContent, /SYN-PKG.*原草稿备注/);
   Object.assign(host.fault, {method:"data.query", table:"tbl_packages"});
   selectValue(first, "terms-version", "standard_terms:history"); await flush(10);
   assert.equal(first.$("transaction-submit").disabled, true);
+  assert.equal(first.$("pending-catalog").textContent, "");
   first.close();
   const cold = withShell(t, {respond:host.respond}); await flush(10);
   cold.click(cold.navButton("settings")); await flush(6);
@@ -2178,6 +2181,7 @@ test("包件拒读后冷重开仍按原请求核对，恢复读取前不可刷�
   host.fault.method = "";
   cold.click(cold.$("transaction-refresh")); await flush(10);
   assert.equal(cold.$("transaction-submit").disabled, false, cold.$("error").textContent);
+  assert.match(catalogReview(cold).textContent, /SYN-PKG.*原草稿备注/);
   const [,again] = host.writes();
   assert.equal(again.params.requestId, "original-request");
   assert.deepEqual(again.params.plan, host.writes()[0].params.plan);
@@ -2203,6 +2207,323 @@ test("两侧联合读取后草稿单表被拒，不复用另一侧快照恢复�
   }
   assert.deepEqual(host.writes(), []);
   assert.deepEqual(shell.pageErrors, []);
+});
+
+
+// 使用真实应用壳和 SDK，宿主仅提供合成消息。冷开只有同一个宿主保有请求。
+async function reopenReview(t, host) {
+  const shell = withShell(t, {respond:host.respond});
+  await flush(10);
+  shell.click(shell.navButton("settings")); await flush(6);
+  for (const id of ["rules-configure", "transaction-recover"]) {
+    shell.click(shell.$(id)); await flush(8);
+    assert.equal(shell.$("transaction-submit").disabled, true);
+    assert.equal(shell.$("pending-catalog").textContent, "");
+  }
+  shell.click(shell.$("transaction-refresh")); await flush(10);
+  return shell;
+}
+
+function catalogReview(shell) {
+  const panel = shell.$("pending-catalog");
+  assert.ok(panel && !panel.hidden, shell.$("error").textContent || "应在确认前显示实际计划");
+  assert.equal(shell.$("transaction-submit").disabled, false, shell.$("error").textContent);
+  assert.equal(panel.closest("#model-settings"), shell.$("model-settings"));
+  assert.deepEqual(shell.pageErrors, []);
+  return panel;
+}
+
+test("F1 更新物料的清空操作与同名字面值在原位可辨，冷开仍保留原文", async t => {
+  const host = catalogReadHost();
+  const first = await openCatalog(t,host);
+  selectValue(first, "entity-select", "materials"); await flush(8);
+  first.click(first.$("record-list").querySelector("button")); await flush(6);
+  const spec = shell => [...catalogReview(shell).querySelectorAll("dl > div")]
+    .find(field => field.querySelector("dt").textContent === "规格图号").querySelector("dd").textContent;
+  const save = async value => {
+    first.type(first.$("field-spec"), value);
+    first.click(first.$("record-save")); await flush(8);
+    assert.equal(host.writes().at(-1).params.plan.operations[0].values.spec, value || null);
+    return spec(first);
+  };
+  assert.equal(await save(""), "清空");
+  first.click(first.$("transaction-discard")); await flush(6);
+  const text = await save("清空");
+  assert.notEqual(text, "清空");
+  assert.ok(text.includes("清空"));
+  first.close();
+  const cold = await reopenReview(t, host);
+  assert.equal(spec(cold), text);
+  assert.equal(host.writes().at(-1).params.plan.operations[0].values.spec, "清空");
+  assert.ok(host.writes().every(call => call.method === "transaction.preview"));
+});
+
+for (const [currency, special] of [["EUR",false],["USD",true]]) test("F2 " + currency + " 确认版本基数只标计划币种，冷开保持一致", async t => {
+  const host = catalogReadHost();
+  host.rows.get("agreements")[0].values.currency = currency;
+  const first = await openCatalog(t, host);
+  selectValue(first, "terms-draft", "draft-synthetic"); await flush(8);
+  if (special) {
+    selectValue(first, "terms-kind", "per_stage_basis");
+    first.type(first.$("terms-b4"), "900.50");
+    first.type(first.$("terms-total"), "1");
+  }
+  first.click(first.$("terms-confirm")); await flush(10);
+  const ops = host.writes()[0].params.plan.operations;
+  assert.equal(ops[0].values.currency,currency);
+  const check = shell => {
+    const panel = catalogReview(shell);
+    if (!special) assert.ok(panel.textContent.includes("本包件共同基数600.00 EUR"));
+    const stages = panel.querySelectorAll("li");
+    assert.equal(stages.length, 5);
+    for (const [i, stage] of stages.entries()) {
+      const base = special ? ops[i+1].values.base_amount : ops[0].values.base_amount;
+      assert.ok(stage.textContent.includes("基数 " + base + " " + currency), stage.textContent);
+      if (special) assert.match(stage.textContent, /（本包件净额）/);
+    }
+    assert.doesNotMatch(panel.textContent, / 元/);
+  };
+  check(first);
+  first.close();
+  check(await reopenReview(t,host));
+});
+
+test("F2 草稿保留原样基数和触发说明，不借依据合同猜币种", async t => {
+  const host = catalogReadHost();
+  host.rows.get("agreements")[0].values.currency = "EUR";
+  const shell = await openCatalog(t,host);
+  selectValue(shell, "terms-draft", "draft-synthetic"); await flush(8);
+  shell.type(shell.$("terms-common-base"), "0600.00");
+  shell.type(shell.$("terms-note"), "未写入");
+  shell.type(shell.$("terms-t1"), "清空");
+  shell.click(shell.$("terms-save")); await flush(8);
+  const op = host.writes()[0].params.plan.operations[0];
+  assert.equal(op.values.b1, "0600.00");
+  assert.equal(op.values.currency, undefined);
+  const panel = catalogReview(shell);
+  assert.match(panel.textContent, /SYN-AGR/);
+  assert.match(panel.querySelector("h5").textContent, /未记录币种/);
+  assert.doesNotMatch(panel.textContent, / 元|EUR/);
+  assert.match(panel.textContent, /备注与变更依据文本「未写入」/);
+  assert.match(panel.querySelector("li").textContent, /基数 0600\.00 · 比例 .*触发说明 文本「清空」/);
+});
+
+test("物料更新可核对原对象和待保存字段，冷开复核同一计划，放弃不改原行", async t => {
+  const host = catalogReadHost();
+  const row = {id:"syn-mat-97", values:{code:"QA-QUAL-MATERIAL", name:"原物料", spec:"原规格", unit:"件"}};
+  host.rows.set("materials", [row]);
+  const first = await openCatalog(t, host);
+  selectValue(first, "entity-select", "materials"); await flush(8);
+  first.click(first.$("record-list").querySelector("button")); await flush(6);
+  first.type(first.$("field-name"), "冷重开仅核对，不改名");
+  first.type(first.$("field-spec"), "");
+  first.click(first.$("record-save")); await flush(8);
+  first.$("field-name").value = "预览后的表单不作依据";
+  first.click(first.$("settings-shortcut")); await flush(6);
+  const check = shell => {
+    const panel = catalogReview(shell);
+    assert.match(panel.textContent, /更新物料/);
+    for (const text of ["QA-QUAL-MATERIAL", "冷重开仅核对，不改名", "件"]) assert.ok(panel.textContent.includes(text));
+    assert.match(panel.textContent, /规格图号清空/);
+    assert.doesNotMatch(panel.textContent, /预览后的表单|opaque-|expectedDigest/);
+    assert.match(shell.$("transaction-summary").textContent, /更新物料 1 条/);
+    assert.match(shell.$("transaction-effects").textContent, /tbl_materials.*syn-mat-97/);
+    const summary = panel.querySelector("details > summary");
+    summary.focus();
+    assert.equal(shell.doc.activeElement, summary);
+    shell.click(summary);
+    assert.equal(summary.parentElement.open, true);
+    assert.match(summary.parentElement.textContent, /syn-mat-97/);
+  };
+  check(first);
+  first.close();
+  const cold = await reopenReview(t, host);
+  check(cold);
+  const [hot, again] = host.writes();
+  assert.deepEqual(again.params.plan, hot.params.plan);
+  assert.equal(again.params.requestId, "original-request");
+  assert.equal(host.getPending().previewRevision, 2);
+  cold.click(cold.$("transaction-discard")); await flush(8);
+  assert.equal(cold.$("pending-catalog").textContent, "");
+  assert.equal(cold.$("transaction-submit").disabled, true);
+  assert.deepEqual(host.writes().map(call => call.method), ["transaction.preview", "transaction.preview"]);
+  assert.deepEqual(row.values, {code:"QA-QUAL-MATERIAL", name:"原物料", spec:"原规格", unit:"件"});
+});
+
+for (const confirm of [false,true]) test("特殊条款" + (confirm ? "确认并结束普通草稿" : "更新草稿") + "按原计划核对五段，冷开不补算金额", async t => {
+  const host = catalogReadHost();
+  Object.assign(host.rows.get("terms_drafts")[0].values, {r4:"0.1", r5:"0.1", e5:"warranty_end", d5:"0", d2:null, note:"原普通草稿"});
+  const first = await openCatalog(t, host);
+  selectValue(first, "terms-draft", "draft-synthetic"); await flush(8);
+  first.type(first.$("terms-common-base"), "700");
+  selectValue(first, "terms-kind", "per_stage_basis");
+  first.type(first.$("terms-b4"), "900");
+  first.type(first.$("terms-total"), "1");
+  first.type(first.$("terms-t3"), "合成验收依据");
+  first.type(first.$("terms-note"), "SYN-NOTE-97");
+  first.click(first.$(confirm ? "terms-confirm" : "terms-save")); await flush(10);
+  first.click(first.$("settings-shortcut")); await flush(8);
+  const operations = host.writes()[0].params.plan.operations;
+  const planBases = confirm ? Array.from(operations.slice(1,6), op => op.values.base_amount)
+    : [1,2,3,4,5].map(n => operations[0].values["b"+n]);
+  assert.deepEqual(planBases, ["700","700","700","900","700"].map(base => confirm ? base+".00" : base));
+  const check = shell => {
+    const panel = catalogReview(shell);
+    for (const value of ["SYN-PKG","SYN-AGR","阶段独立基数","本包件净额","12 月","验收","SYN-NOTE-97","合成验收依据"])
+      assert.ok(panel.textContent.includes(value), value);
+    assert.match(panel.textContent, confirm ? /确认特殊条款/ : /更新条款草稿/);
+    if (confirm) {
+      assert.match(panel.textContent, /结束.*普通.*草稿/);
+      assert.match(panel.textContent, /CNY/);
+      assert.match(panel.textContent, /100\.00%/);
+    } else assert.match(panel.textContent, /总比例.*1/);
+    assert.match(panel.textContent, /draft-synthetic/);
+    assert.doesNotMatch(panel.textContent, /70\.00|90\.00|guard_target|阶段计数|上界|下界|opaque-|package-synthetic|agreement-synthetic/);
+    const stages = [...panel.querySelectorAll("ol > li")].map(li => li.textContent);
+    assert.equal(stages.length, 5);
+    for (const [i,name] of ["预付款","到货款","验收款","审计款","质保金"].entries()) {
+      const ratio = confirm ? operations[i+1].values.ratio+"%" : operations[0].values["r"+(i+1)];
+      assert.ok(stages[i].includes(name) && stages[i].includes(planBases[i]) && stages[i].includes(ratio), stages[i]);
+      assert.ok(stages[i].includes("基数 " + planBases[i] + (confirm ? " 元（本包件净额）" : " · 比例 ")), stages[i]);
+    }
+    assert.match(stages[1], /天数.*未提供|天数.*清空/);
+    assert.match(stages[4], /质保到期.*0 天.*保函替代.*是/);
+  };
+  check(first);
+  first.close();
+  const cold = await reopenReview(t, host);
+  check(cold);
+  assert.deepEqual(host.writes()[1].params.plan, host.writes()[0].params.plan);
+  assert.deepEqual(host.writes().map(call => call.method), ["transaction.preview","transaction.preview"]);
+  cold.click(cold.$("transaction-discard")); await flush(6);
+  assert.equal(cold.$("pending-catalog").textContent, "");
+});
+
+test("普通版本使用计划头共同基数，草稿可显式清空依据，原样保留零与待修正比例", async t => {
+  const host = catalogReadHost();
+  const shell = await openCatalog(t, host);
+  selectValue(shell, "terms-draft", "draft-synthetic"); await flush(8);
+  shell.click(shell.$("terms-confirm")); await flush(10);
+  const standard = catalogReview(shell);
+  assert.match(standard.textContent, /确认普通条款/);
+  assert.match(standard.textContent, /本包件共同基数600\.00 元/);
+  assert.match(standard.textContent, /SYN-AGR/);
+  assert.match(standard.textContent, /100\.00%/);
+  assert.match(standard.querySelector("ol li").textContent, /10\.00%/);
+  shell.click(shell.$("transaction-discard")); await flush(8);
+  selectValue(shell, "terms-basis", "");
+  shell.type(shell.$("terms-r1"), "待核实");
+  shell.type(shell.$("terms-r2"), "0");
+  shell.click(shell.$("terms-save")); await flush(8);
+  const draft = catalogReview(shell);
+  assert.match(draft.textContent, /依据合同清空/);
+  assert.doesNotMatch(draft.textContent, /SYN-AGR|100\.00%| 元|CNY/);
+  assert.match(draft.querySelector("ol li").textContent, /待核实/);
+  assert.match(draft.querySelector("ol li:nth-child(2)").textContent, /比例.*0/);
+});
+
+test("新建项目、建包件和零数量按实际关联显示，未使用的合同拒读不阻塞", async t => {
+  const host = catalogReadHost({submit:"cancelled"});
+  const name = "中文" + "长名称".repeat(24) + "<b>仅作文本</b>";
+  host.rows.set("projects", ["SYN-P-001","SYN-P-01"].map((code,i) => ({id:"ref-"+i, values:{code,name}})));
+  const shell = await openCatalog(t, host);
+  shell.type(shell.$("field-code"), "SYN-NEW");
+  shell.type(shell.$("field-name"), name);
+  shell.click(shell.$("record-save")); await flush(8);
+  const project = catalogReview(shell);
+  assert.match(project.textContent, /新建项目.*SYN-NEW/);
+  assert.match(project.textContent, /客户主体未提供/);
+  assert.ok(project.textContent.includes(name));
+  assert.equal(project.querySelector("b"), null);
+  shell.click(shell.$("transaction-discard")); await flush(8);
+  selectValue(shell, "entity-select", "packages"); shell.click(shell.$("leave-confirm")); await flush(10);
+  shell.type(shell.$("field-code"), "SYN-NEW-PKG");
+  shell.type(shell.$("field-acceptance_date"), "2026-12-02");
+  selectValue(shell, "field-project", "ref-1");
+  Object.assign(host.fault, {method:"data.query", table:"tbl_agreements"});
+  shell.click(shell.$("record-save")); await flush(8);
+  const pkg = catalogReview(shell);
+  assert.match(pkg.textContent, /所属项目SYN-P-01/);
+  assert.ok(pkg.textContent.includes(name));
+  assert.doesNotMatch(pkg.textContent, /SYN-P-001|ref-1/);
+  assert.match(pkg.textContent, /验收日期2026-12-02/);
+  shell.click(shell.$("transaction-refresh")); await flush(8);
+  assert.match(catalogReview(shell).textContent, /所属项目SYN-P-01/);
+  shell.click(shell.$("transaction-submit")); await flush(8);
+  assert.match(catalogReview(shell).textContent, /SYN-NEW-PKG/);
+  shell.click(shell.$("transaction-discard")); await flush(8);
+  host.fault.method = "";
+  selectValue(shell, "entity-select", "package_materials"); shell.click(shell.$("leave-confirm")); await flush(10);
+  selectValue(shell, "field-package", "package-synthetic");
+  selectValue(shell, "field-material", "mat1");
+  shell.type(shell.$("field-quantity"), "0");
+  shell.click(shell.$("record-save")); await flush(8);
+  assert.match(catalogReview(shell).textContent, /数量（草稿）0/);
+});
+
+test("价格版本核对单价和合同，隐藏系数、标度和守卫，模型拒读后不沿用旧内容", async t => {
+  const host = catalogReadHost();
+  const shell = await openCatalog(t, host);
+  selectValue(shell, "entity-select", "price_versions"); await flush(8);
+  shell.type(shell.$("field-code"), "SYN-PRICE");
+  shell.type(shell.$("field-version"), "3");
+  shell.type(shell.$("field-price"), "100.0123");
+  selectValue(shell, "field-currency", "CNY");
+  selectValue(shell, "field-agreement", "agreement-synthetic");
+  shell.click(shell.$("record-save")); await flush(8);
+  const panel = catalogReview(shell);
+  assert.match(panel.textContent, /SYN-PRICE.*版本号3.*CNY.*SYN-AGR.*单价100\.0123/);
+  assert.doesNotMatch(panel.textContent, /1000123|系数|标度|守卫|下界|guard_target/);
+  Object.assign(host.fault,{method:"model.read"});
+  shell.click(shell.$("model-read")); await flush(8);
+  assert.equal(panel.textContent, "");
+  assert.equal(shell.$("transaction-submit").disabled, true);
+  assert.equal(shell.$("transaction-recover").disabled, false);
+  assert.equal(shell.$("field-price").value, "100.0123");
+  assert.deepEqual(host.writes().map(call => call.method), ["transaction.preview"]);
+});
+
+test("原状态过期或查询掉线撤下旧内容，明确刷新时隐藏，未知只查询，已应用即清除", async t => {
+  const host = catalogReadHost();
+  let release;
+  const shell = await openCatalog(t, {...host, respond(message) {
+    const reply = host.respond(message);
+    if (release && message.method === "transaction.preview") return release.promise.then(() => reply);
+    return reply;
+  }});
+  shell.type(shell.$("field-code"), "SYN-STALE");
+  shell.type(shell.$("field-name"), "原请求");
+  shell.click(shell.$("record-save")); await flush(8);
+  const panel = catalogReview(shell);
+  const removed = () => {
+    assert.equal(panel.textContent, "");
+    assert.equal(shell.$("transaction-submit").disabled, true);
+    assert.equal(shell.$("transaction-summary").textContent, "");
+  };
+  for (const code of ["transaction.plan_stale", "plugin_timeout"]) {
+    host.hooks.statusDenied = {code, message:"原请求暂时不可核对"};
+    shell.click(shell.$("transaction-recover")); await flush(8);
+    removed();
+    assert.equal(shell.$("transaction-recover").disabled, false);
+    host.hooks.statusDenied = null;
+    shell.click(shell.$("transaction-recover")); await flush(8);
+    removed();
+    release = Promise.withResolvers();
+    t.after(release.resolve);
+    shell.click(shell.$("transaction-refresh")); await flush(4);
+    removed();
+    release.resolve(); await flush(8);
+    release = undefined;
+    assert.match(catalogReview(shell).textContent, /SYN-STALE/);
+  }
+  shell.click(shell.$("transaction-submit")); await flush(8);
+  removed();
+  assert.equal(host.getPending().phase, "submitted");
+  host.markApplied();
+  shell.click(shell.$("transaction-recover")); await flush(8);
+  removed();
+  assert.equal(host.getPending(), null);
+  assert.deepEqual(host.writes().map(call => call.method), ["transaction.preview","transaction.preview","transaction.preview","transaction.submit"]);
 });
 
 function missingBasisHost(withCandidate = true) {
@@ -3904,13 +4225,28 @@ test("原请求刷新失败、提交拒绝、未知或已应用都清除待签�
 });
 
 test("非签发事务保留确认权限和事务详情，待签区不出现", async t => {
-  const plan = transaction([{ kind: "create", entity: "projects", tempId: "project", values: { name: "合成项目" } }]);
+  const plan = catalogPlan("projects", { code: "QA-P67", name: "合成项目" });
   const { click, shell, absent } = await settingsReplay(t, plan);
   await click("transaction-refresh");
   absent();
   assert.equal(shell.$("transaction-submit").disabled, false);
   assert.match(shell.$("transaction-summary").textContent, /新增项目 1 条/);
   assert.match(shell.$("transaction-effects").textContent, /tbl_projects/);
+  assert.match(shell.$("pending-catalog").textContent, /QA-P67.*合成项目/);
+});
+
+test("缺项目编号的残缺建档原计划不能按普通项目确认，也不能误作签发", async t => {
+  const plan = transaction([{ kind: "create", entity: "projects", tempId: "record", values: { name: "合成项目" } }]);
+  const { host, click, shell, absent } = await settingsReplay(t, plan);
+  await click("transaction-refresh");
+  absent();
+  assert.match(shell.$("error").textContent, /缺少项目编号/);
+  assert.equal(shell.$("transaction-submit").disabled, true);
+  assert.equal(shell.$("pending-catalog").textContent, "");
+  assert.equal(shell.$("transaction-identity").textContent, issuanceMarker.requestId);
+  assert.equal(host.calls.filter(call => call.method === "transaction.submit").length, 0);
+  await click("transaction-discard");
+  assert.equal(host.getPending(), null);
 });
 
 test("宿主在写入前取消，恢复同一份已核对的签发内容并保留退出入口", async t => {

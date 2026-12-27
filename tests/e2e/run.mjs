@@ -192,7 +192,7 @@ async function selectEntity(entity) {
     .waitFor();
   await settle();
 }
-async function saveRecord(entity, values, { discard = false } = {}) {
+async function saveRecord(entity, values, { discard = false, review } = {}) {
   await selectEntity(entity);
   for (const [key, value] of Object.entries(values)) {
     const control = frame.locator(`#field-${key}`);
@@ -210,7 +210,7 @@ async function saveRecord(entity, values, { discard = false } = {}) {
     assert.equal(await frame.locator("#field-code").inputValue(), values.code);
     return;
   }
-  await confirmTransaction();
+  await confirmTransaction(false, { review });
   if (values.code) {
     const row = frame
       .locator("#record-list button")
@@ -241,7 +241,7 @@ async function preparedEffects() {
     });
 }
 
-async function confirmTransaction(reject = false, { returnToProjects = true, overviewRefresh = false, evidence = "transaction-expected" } = {}) {
+async function confirmTransaction(reject = false, { returnToProjects = true, overviewRefresh = false, evidence = "transaction-expected", review } = {}) {
   await frame
     .locator("#transaction-submit:not([disabled])")
     .waitFor({ state: "attached", timeout: 30000 });
@@ -249,6 +249,7 @@ async function confirmTransaction(reject = false, { returnToProjects = true, ove
   const triples = await preparedEffects();
   const file = await expectation(evidence, { kind: "transaction", effects: triples });
   const requestId = await frame.locator("#transaction-identity").textContent();
+  if (review) await review(requestId);
   await frame.locator("#transaction-recover").click();
   await frame
     .locator("#status")

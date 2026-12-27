@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { confirmStandardTermsPlan } from "../plugin/src/domain/terms.ts";
 import { recordMilestone } from "../plugin/src/followup-writes.ts";
 import { withPlatformSdk } from "./helpers/platform-sdk.mjs";
 import { managerHost, managerTransport } from "./helpers/manager-host.mjs";
@@ -57,8 +58,11 @@ test("冷重开核对建档原守卫和引用，缺失或并发修改时不提�
   host.rows.set("projects", [row]);
   const first = await open(t, host);
   await first.configureRules();
+  host.rows.set("parties", [{id:"customer", values:{code:"SYN-C"}}]);
   const original = await first.prepare(catalogPlan("projects", {...row.values, name:"新名称"},
     {...row, digest:"opaque-p1-r1"}));
+  assert.equal(first.preview, original);
+  host.rows.delete("parties");
   first.api.dispose();
   const cold = await open(t, host);
   await cold.configureRules();
@@ -272,6 +276,185 @@ for (const fault of ["守卫缺失","绑定未知","计划来源丢失"]) test("
   assert.equal(submits(host), 0);
   assert.equal(cold.canDiscard, true);
   await cold.discardUnsubmitted();
+});
+
+
+test("建档预览失败仍保住原请求，缺少依据不能发送提交或自动刷新", async t => {
+  const host = managerHost();
+  host.rows.set("projects", [{id:"p",values:{name:"只有名称，未核实编号"}}]);
+  const session = await open(t, host);
+  await session.configureRules();
+  await assert.rejects(session.prepare(catalogPlan("packages", {code:"SYN-A",project:"p"})), /编号.*核验保存结果/);
+  assert.equal(session.preview, null);
+  assert.equal(session.canDiscard, true);
+  assert.equal((await session.recover()).requestId, host.getPending().requestId);
+  await assert.rejects(session.submit(), /没有本次可提交预览/);
+  assert.equal(submits(host), 0);
+  assert.equal(refreshCalls(host).length, 0);
+});
+
+for (const failure of ["计划替换","写入范围不符","绑定被换"]) test("宿主预览" + failure + "不使用旧表单或裸 ID 替代", async t => {
+  const host = managerHost();
+  const session = await open(t, host, message => {
+    const response = host.respond(message);
+    if (message.method !== "transaction.preview") return response;
+    const result = structuredClone(response.result);
+    if (failure === "计划替换") result.plan.operations[0].values.code = "NEW";
+    if (failure === "写入范围不符") result.effects[0].tableId = "tbl_packages";
+    if (failure === "绑定被换") result.model.bindings.projects.fields.code = "new-field";
+    return {result};
+  });
+  await session.configureRules();
+  await assert.rejects(session.prepare(plan()), /核对|核验/);
+  assert.equal(session.preview, null);
+  assert.equal(session.canDiscard, true);
+  await assert.rejects(session.submit());
+  assert.equal(submits(host), 0);
+});
+
+for (const fault of ["原行变化","关联改名","拒读"]) test("确认前" + fault + "不得沿用旧内容，原请求仍可查询", async t => {
+  const host = managerHost();
+  const pkg = {id:"pkg",digest:"opaque-pkg-r1",values:{code:"SYN-PKG",project:"p"}};
+  host.rows.set("packages",[pkg]);
+  host.rows.set("projects",[{id:"p",values:{code:"SYN-P",name:"核对项目"}}]);
+  let deny = false;
+  const session = await open(t, host, message => deny && message.method === "data.versions" ?
+    {error:{code:"plugin_read_denied",message:"不允许重读合成项目"}} : host.respond(message));
+  await session.configureRules();
+  const original = await session.prepare(catalogPlan("packages",pkg.values,pkg));
+  assert.equal(session.preview, original);
+  if (fault === "原行变化") host.bump("packages");
+  if (fault === "关联改名") {
+    host.rows.get("projects")[0].values.name = "改名后的项目";
+    host.bump("projects");
+  }
+  deny = fault === "拒读";
+  await assert.rejects(session.submit(), /核验保存结果/);
+  assert.equal(session.preview, null);
+  assert.equal(submits(host), 0);
+  assert.equal(host.getPending().phase,"prepared");
+  assert.equal((await session.recover()).requestId, original.requestId);
+  assert.equal(session.preview, null);
+  await session.discardUnsubmitted();
+  assert.equal(host.getPending(),null);
+});
+
+test("迟到的核对结果不能覆盖已应用回执，也不能撤下随后办理的预览", async t => {
+  const host = managerHost();
+  const waiting = Promise.withResolvers(), release = Promise.withResolvers();
+  t.after(release.resolve);
+  let hold = false;
+  const session = await open(t, host, message => {
+    const response = host.respond(message);
+    if (!hold || message.method !== "data.versions") return response;
+    hold = false;
+    waiting.resolve();
+    return release.promise.then(() => response);
+  });
+  await session.configureRules();
+  await session.prepare(plan());
+  hold = true;
+  const checking = session.recover();
+  await Promise.race([waiting.promise, checking.then(() => assert.fail("没有核对待确认内容"))]);
+  const failed = assert.rejects(checking, /变化|不符/);
+  host.markApplied();
+  assert.equal((await session.recover()).status, "applied");
+  const next = await session.prepare(catalogPlan("projects", {code:"SYN-NEXT", name:"下一笔"}));
+  release.resolve();
+  await failed;
+  assert.equal(session.preview, next);
+  assert.equal(submits(host), 0);
+});
+
+
+test("F1 规格缺项、空串、空值与同名文本和标记自身可区分", async t => {
+  const host = managerHost();
+  const session = await open(t,host);
+  await session.configureRules();
+  const display = async value => {
+    const spec = value === undefined ? {} : {spec:value};
+    await session.prepare(catalogPlan("materials",{code:"SYN-97",name:"物料",unit:"件",...spec}));
+    const text = Object.fromEntries(session.catalogReview.fields)["规格图号"];
+    await session.discardUnsubmitted();
+    return text;
+  };
+  const results = new Set();
+  for (const [empty,status] of [[null,"未提供"], [undefined,"未写入"], ["","空字符串"]]) {
+    assert.equal(await display(empty),status);
+    const literal = await display(status);
+    assert.notEqual(literal,status);
+    assert.ok(literal.includes(status));
+    const nested = await display(literal);
+    assert.ok(nested.includes(literal));
+    for (const text of [status,literal,nested]) results.add(text);
+  }
+  assert.equal(results.size,9);
+});
+
+test("单笔新增物料显示实际字段，单行清单保留自己的核对入口", async t => {
+  const host = managerHost();
+  const session = await open(t,host);
+  await session.configureRules();
+  const input = catalogPlan("materials", {code:"SYN-M", name:"合成物料", spec:null, unit:"件"});
+  await session.prepare(input);
+  assert.equal(session.catalogReview.title, "新建物料");
+  assert.deepEqual(Object.fromEntries(session.catalogReview.fields), {"物料编号":"SYN-M", "物料名称":"合成物料", "规格图号":"未提供", "计量单位":"件"});
+  await session.discardUnsubmitted();
+  const [create] = input.operations;
+  await session.prepare({...input, operations:[{...create, tempId:"material_line_3"}]});
+  assert.equal(session.catalogReview, undefined);
+  assert.equal(submits(host),0);
+});
+
+function standardTermsHost() {
+  const host = managerHost();
+  host.rows.set("packages", [{id:"pkg",values:{code:"SYN-PKG",name:"合成包件"}}]);
+  host.rows.set("agreements", [{id:"agr",values:{code:"SYN-AGR",currency:"CNY"}}]);
+  host.rows.set("terms_drafts", [{id:"draft",values:{package:"pkg",kind:"standard"}}]);
+  const input = confirmStandardTermsPlan({
+    packageRecordId:"pkg", basisAgreementRecordId:"agr", draft:{recordId:"draft",expectedDigest:"opaque-draft-r1"},
+    currency:"CNY", note:"原计划", ratios:["0.1","0.4","0.3","0.1","0.1"], bases:Array(5).fill("100"),
+    triggers:Array(5).fill(null), dueDays:Array(5).fill(null), bankGuarantee:Array(5).fill(false),
+  });
+  return {host,input};
+}
+
+for (const fault of ["缺少阶段比例","丢失结束草稿","重复阶段","串接版本","缺少合同币种"]) test("冷开确认计划" + fault + "不生成替代预览", async t => {
+  const {host,input} = standardTermsHost();
+  const ops = input.operations;
+  if (fault === "缺少阶段比例") delete ops[2].values.ratio;
+  if (fault === "丢失结束草稿") ops.pop();
+  if (fault === "重复阶段") ops[2].values.name = ops[3].values.name;
+  if (fault === "串接版本") ops[3].values.terms.tempId = "other";
+  if (fault === "缺少合同币种") delete ops[0].values.currency;
+  const original = host.respond({method:"transaction.preview", params:{plan:input}}).result;
+  // 只有从上一会话保留的标识。以同一个宿主应答模拟重开。
+  host.respond({method:"storage.set",params:{value:{requestId:original.requestId,phase:"prepared"}}});
+  const cold = await open(t,host);
+  await cold.configureRules();
+  await assert.rejects(cold.refreshPrepared(), /核对|原请求/);
+  assert.equal(cold.preview,null);
+  assert.equal(cold.canDiscard,true);
+  assert.equal(refreshCalls(host).length,0);
+  assert.equal(submits(host),0);
+});
+
+for (const action of ["recover","refreshPrepared"]) test("" + action + " 不接受新增记录标识被替换的回包", async t => {
+  const {host,input} = standardTermsHost();
+  const session = await open(t,host,message => {
+    const reply = host.respond(message);
+    if (action === "recover" ? message.method !== "transaction.status" : !message.params.refresh) return reply;
+    const result = structuredClone(reply.result);
+    result.newIds.standard_terms.terms = "other";
+    result.effects[0].recordId = "other";
+    return {result};
+  });
+  await session.configureRules();
+  await session.prepare(input);
+  await assert.rejects(session[action](), /变化|不符/);
+  assert.equal(session.preview,null);
+  assert.equal(session.canDiscard,true);
+  assert.equal(submits(host),0);
 });
 
 test("里程碑只核对包件守卫，合同不可读仍可恢复原请求", async t => {
@@ -822,7 +1005,18 @@ test("只有清单在预览前检查后续容量，超限或材料已建时不�
   host.rows.set("materials", materialHistory(4999));
   host.calls.length = 0;
   await session.prepare(catalogPlan("materials",{code:"SINGLE", name:"单笔", unit:"件"}));
-  assert.deepEqual(host.calls.map(call => call.method), ["transaction.preview","storage.set"]);
+  // 的单笔资料核对在预览及原请求标记落盘之后，只读取当前物料表。
+  assert.deepEqual(host.calls.map(call => call.method), [
+    "transaction.preview","storage.set","data.versions", ...Array(25).fill("data.query"), "data.versions",
+  ]);
+  assert.deepEqual(host.calls.filter(call => call.method === "data.versions")
+    .map(call => call.params.sources.map(source => source.collection)), [["tbl_materials"], ["tbl_materials"]]);
+  assert.deepEqual(host.calls.filter(call => call.method === "data.query")
+    .map(({params}) => [params.collection, params.pageSize, params.cursor ?? null]),
+    Array.from({length: 25}, (_, i) => ["tbl_materials", 200, i ? String(i * 200) : null]));
+  assert.deepEqual(session.catalogReview, { title:"新建物料", target:undefined, identity:undefined, fields:[
+    ["物料编号","SINGLE"], ["物料名称","单笔"], ["规格图号","未写入"], ["计量单位","件"],
+  ] });
 });
 
 test("清单读取不完整、超限或版本变化阻止预览，不偷偷改读法", async t => {

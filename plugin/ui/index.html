@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>项目履约管理</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <h1 class="sr-only">项目履约管理 · <span id="panel-title">仪表盘</span></h1>
+  <nav id="nav" aria-label="业务导航">
+    <button type="button" data-section="dashboard" aria-controls="dashboard-panel" aria-pressed="true" data-help="查看交付、开票趋势和需要处理的提醒。" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z"/></svg>仪表盘</button>
+    <button type="button" data-section="overview" aria-controls="overview-panel" aria-pressed="false" data-help="按项目、合同或包件筛选，追溯指标来源并办理跟进。" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3v18h18M7 16v-5m5 5V5m5 11V8"/></svg>项目总览</button>
+    <button type="button" data-section="projects" aria-controls="projects" aria-pressed="false" data-help="维护项目、合同、包件、物料和分阶段付款条款。" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/></svg>项目与合同</button>
+    <button type="button" data-section="planning" aria-controls="planning" aria-pressed="false" data-help="维护列批和定额，确认物料来源，安排交付或开票计划。" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 3v4m10-4v4M3 10h18M7 15l3 3 6-5"/></svg>物料计划</button>
+    <button type="button" data-section="delivery" aria-controls="delivery" aria-pressed="false" data-help="下达发货指令、登记实际交付并处理剩余数量。" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 17V5h12v12H8m-4 0H2m12-9h4l4 5v4h-2m-4 0h-2M8 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm12 0a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/></svg>交付</button>
+    <button type="button" data-section="invoicing" aria-controls="invoicing" aria-pressed="false" data-help="分别办理开票申请、实际票据、来源归属和红冲。" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM9 7h6M9 11h6m-6 4h3"/></svg>开票</button>
+    <button type="button" data-section="reports" aria-controls="reports" aria-pressed="false" data-help="按模板生成文件，冻结版本或查看已归档的原件。" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 17v-3m3 3v-6m3 6v-4"/></svg>报表与模板</button>
+    <button type="button" data-section="settings" aria-controls="settings" aria-pressed="false" data-help="配置工作区、确认保存校验，核对预览与保存结果。" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M11 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm6 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm-6 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/></svg>设置</button>
+    <button id="back" type="button" data-help="返回 VibeTable。若有未保存的输入，会先请你确认。"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回平台</button>
+  </nav>
+  <main>
+    <div class="work-state">
+      <p id="status" role="status" aria-live="polite" data-state="loading">正在连接工作区…</p>
+      <p id="error" class="error-panel sr-only" role="alert" aria-atomic="true"></p>
+      <button type="button" id="settings-shortcut" hidden>前往设置</button>
+    </div>
+    <p id="blocked-write" class="notice-panel">尚未完成模型绑定或本次规则确认，业务保存已禁用。请到设置完成配置。</p>
+    <div id="workspace" aria-busy="true">
+      <details id="workspace-read-mode">
+        <summary id="workspace-read-state" aria-live="polite">本窗口读取 · 普通模式</summary>
+        <p id="workspace-read-help">快照超限时可启用完整分页，读取可能较慢。切换保留输入和原请求，下次读取生效。重开窗口恢复普通模式。</p>
+        <div class="fields">
+          <button type="button" id="workspace-read-toggle" aria-describedby="workspace-read-help workspace-read-retry" disabled>启用完整分页</button>
+          <p id="workspace-read-retry" class="muted">总览和仪表盘点「刷新数据」，资料和开票点「刷新列表」。若切换资料类别失败，请重选该类别。物料计划和交付请切到其他页再返回。刷新前请留意未保存的输入。报表读取方式不变。</p>
+        </div>
+      </details>
+      <section data-panel="dashboard" id="dashboard-panel" aria-label="仪表盘">
+        <div id="dashboard-overview"></div>
+
+      </section>
+      <section data-panel="overview" id="overview-panel" hidden aria-label="项目总览"><div id="project-overview"></div></section>
+      <section data-panel="projects" id="projects" aria-label="项目与合同" hidden>
+
+        <div id="project-manager"></div>
+      </section>
+      <section data-panel="planning" id="planning" aria-label="物料计划" hidden>
+        <div class="section-heading"><h2>物料计划</h2><button type="button" id="planning-reset" hidden>放弃编辑</button></div>
+        <div class="form-grid">
+          <label>计划任务<select id="planning-view" data-help="先维护列批与定额，再按确认来源安排交付或开票。试算只使用合成数据。">
+            <option value="batch">列批与编组</option><option value="quota">定额版本</option><option value="source">确认来源</option>
+            <option value="exception">列批例外</option><option value="delivery">交付计划</option><option value="invoice">开票计划</option><option value="simulation">合成占用试算</option>
+          </select></label>
+          <label id="planning-package-label">包件（必选）<select id="planning-package" name="package" aria-describedby="planning-feedback" data-help="列批、确认来源、例外和计划都属于选中的包件。"><option value="">请选择包件</option></select></label>
+        </div>
+        <fieldset id="planning-fields" disabled>
+          <p id="planning-feedback" class="notice-panel" role="status" aria-live="polite"></p>
+          <section data-editor="batch" id="batch-editor" aria-label="列批与编组">
+            <div class="form-grid">
+              <label>列批<select id="batch-edit"></select></label>
+              <label>列批范围<input name="range" id="batch-range" data-help="可输入 01–03、A05 等范围或单个编号，保留前导零，跳号不会自动补齐。" maxlength="500" placeholder="如 01–03、A05" aria-describedby="batch-preview"></label>
+              <label>计数单位<select id="batch-unit"><option value="">未指定</option><option>列</option><option>批</option><option>辆</option></select></label>
+              <label>编组<input name="group" id="batch-group" data-help="编组与定额独立，选择编组不会自动推算物料用量。" list="formations"></label>
+              <datalist id="formations"><option value="2"><option value="4"><option value="5"><option value="6"><option value="8"><option value="16"></datalist>
+              <label>定额版本<select name="quota" id="batch-quota" data-help="选择已发布的定额版本。更换版本会保留选用历史。"></select></label>
+            </div>
+            <output id="batch-preview" aria-live="polite"></output>
+            <details id="batch-history" hidden><summary>定额选用历史</summary>
+              <div class="table-scroll" tabindex="0" role="region" aria-label="定额选用历史"><table class="terms-table"><thead><tr><th scope="col">选用序号</th><th scope="col">定额版本</th></tr></thead><tbody id="batch-use-history"></tbody></table></div>
+            </details>
+            <button class="primary" id="batch-create" type="button" data-write>预览列批</button>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="列批清单"><table class="terms-table"><thead><tr><th scope="col">列批</th><th scope="col">编组</th><th scope="col">定额版本</th><th scope="col">计数单位</th></tr></thead><tbody id="batch-list"></tbody></table></div>
+          </section>
+          <section data-editor="quota" hidden>
+            <div class="form-grid">
+              <label>已有方案版本<select id="quota-existing"></select></label><label>方案编号<input id="quota-code" maxlength="64"></label>
+              <label>方案名称<input id="quota-name" maxlength="64"></label>
+            </div>
+            <div class="fields"><label>定额物料<select id="quota-material"></select></label><label>每列用量<input id="quota-quantity" inputmode="decimal"></label><button type="button" id="quota-add">加入方案</button></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="定额物料"><table class="terms-table"><thead><tr><th scope="col">物料</th><th scope="col">每列用量</th><th scope="col">操作</th></tr></thead><tbody id="quota-lines"></tbody></table></div>
+            <button type="button" id="quota-publish" class="primary" data-write>预览发布定额版本</button>
+          </section>
+          <section data-editor="source" hidden>
+            <div class="form-grid">
+              <label>草稿来源<select id="source-draft"></select></label><label>物料<select id="source-material"></select></label>
+              <label>来源编号<input id="source-code" maxlength="64"></label><label>确认数量<input id="source-quantity" data-help="填写已确认的物料数量，按所选计量单位计算。" inputmode="decimal"></label>
+              <label>计量单位<output id="source-unit"></output></label><label>币种<select id="source-currency"><option value="">请选择币种</option><option>CNY</option><option>USD</option><option>EUR</option><option>JPY</option></select></label>
+              <label>价格版本<select id="source-price"></select></label><label>确认依据<input id="source-note"></label>
+            </div>
+            <button type="button" id="source-confirm" class="primary" data-write>预览确认来源</button>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="确认来源"><table class="terms-table"><thead><tr><th scope="col">物料</th><th scope="col">来源</th><th scope="col">确认数量</th><th scope="col">币种</th><th scope="col">依据</th></tr></thead><tbody id="source-list"></tbody></table></div>
+          </section>
+          <section data-editor="exception" hidden>
+            <div class="form-grid">
+              <label>归属列批<select id="exception-batch"></select></label><label>例外物料<select id="exception-material"></select></label>
+              <label>确认来源<select id="exception-source"></select></label><label>每列例外量<input id="exception-quantity" inputmode="decimal"></label>
+              <label>例外原因<input id="exception-reason"></label>
+            </div>
+            <button type="button" id="exception-confirm" class="primary" data-write>预览确认例外</button>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="例外用量"><table class="terms-table"><thead><tr><th scope="col">列批</th><th scope="col">物料</th><th scope="col">每列例外量</th><th scope="col">原因</th></tr></thead><tbody id="exception-list"></tbody></table></div>
+          </section>
+          <section data-editor="schedule" hidden>
+            <div class="form-grid"><label>计划系列<select id="schedule-series"></select></label><label>系列编号<input id="schedule-code" maxlength="64"></label></div>
+            <details id="schedule-suggestions"><summary>按列批展开物料</summary>
+              <div class="fields" id="suggestion-batches"></div>
+              <div class="table-scroll" tabindex="0" role="region" aria-label="物料建议"><table class="terms-table"><thead><tr><th scope="col">列批</th><th scope="col">物料</th><th scope="col">建议数量</th><th scope="col">依据</th><th scope="col">操作</th></tr></thead><tbody id="suggestion-lines"></tbody></table></div>
+            </details>
+            <div class="form-grid"><label>物料及确认来源<select id="schedule-obligation"></select></label>
+              <label>归属列批<select id="schedule-batch"></select></label><label>计划数量<input id="schedule-quantity" inputmode="decimal"></label>
+              <label>计划日期<input id="schedule-date" type="date"></label></div>
+            <p id="schedule-capacity" aria-live="polite"></p><button type="button" id="schedule-add">加入计划</button>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="计划明细"><table class="terms-table"><thead><tr><th scope="col">来源物料</th><th scope="col">列批</th><th scope="col">数量</th><th scope="col">计划日期</th><th scope="col">操作</th></tr></thead><tbody id="schedule-lines"></tbody></table></div>
+            <button class="primary" type="button" id="schedule-publish" data-help="发布后可按计划项承接，改期仅影响未执行部分。" data-write>预览发布计划版本</button>
+            <details id="schedule-history"><summary>版本历史</summary><label>已发布版本<select id="history-version"></select></label>
+              <div class="table-scroll" tabindex="0" role="region" aria-label="历史计划明细"><table class="terms-table"><thead><tr><th scope="col">来源物料</th><th scope="col">列批</th><th scope="col">数量</th><th scope="col">计划日期</th></tr></thead><tbody id="history-lines"></tbody></table></div>
+            </details>
+          </section>
+          <section data-editor="simulation" hidden>
+            <p>使用合成来源试算，结果仅在本页显示。</p>
+            <div class="form-grid"><label>方向<select id="sim-direction"><option value="delivery">交付</option><option value="invoice">开票</option></select></label>
+              <label>确认数量<input id="sim-confirmed" value="12" inputmode="decimal"></label><label>计划数量<input id="sim-plan" value="10" inputmode="decimal"></label>
+              <label>承接数量<input id="sim-accepted" value="8" inputmode="decimal"></label><label>已执行数量<input id="sim-executed" value="4" inputmode="decimal"></label>
+              <label>原计划日期<input id="sim-old-date" type="date" value="2026-01-30"></label><label>未执行部分改至<input id="sim-new-date" type="date" value="2026-02-01"></label>
+              <label>指令或申请<select id="sim-action"><option value="open">继续承接</option><option value="close">关闭并释放余量</option><option value="transfer">转移未执行余量</option></select></label></div>
+            <button type="button" id="sim-run">试算</button><output id="sim-result" aria-live="polite"></output>
+          </section>
+        </fieldset>
+      </section>
+      <section data-panel="delivery" id="delivery" aria-label="交付" hidden>
+        <div class="section-heading"><h2>交付</h2><button type="button" id="delivery-reset" hidden>放弃编辑</button></div>
+        <div class="form-grid">
+          <label>交付业务<select id="delivery-view" data-help="从列表查看已有单据和余量，或切换到编辑区开具新单。">
+            <option value="documents">单据与余量</option><option value="editor">编辑指令或登记交付</option>
+          </select></label>
+          <label id="delivery-mode-label" hidden>编辑模式<select id="delivery-mode" aria-describedby="delivery-mode-hint" data-help="下达指令只占用余量，确认实际交付后才计入履约。">
+            <option value="instruction">发货指令草稿</option><option value="register">登记实际交付</option>
+          </select></label>
+          <label>包件<select id="delivery-package" name="package"><option value="">请选择包件</option></select></label>
+        </div>
+        <p id="delivery-mode-hint" class="muted" hidden>另开单据请先点「放弃编辑」，再选编辑模式。已保存的单据会保留。</p>
+        <p id="delivery-feedback" role="status" aria-live="polite" tabindex="-1"></p>
+        <fieldset id="delivery-fields" disabled>
+          <section data-editor="documents" aria-label="单据与余量">
+            <p id="delivery-projection" class="muted"></p>
+            <p id="delivery-empty" class="empty-state" role="status" hidden>暂无交付单据。请在「交付业务」选择「编辑指令或登记交付」。</p>
+            <details><summary>开放指令余量</summary>
+              <div id="delivery-open-picker" class="form-grid">
+                <label>承接指令源<select id="delivery-open"></select></label>
+                <span id="delivery-open-action"></span>
+              </div>
+            </details>
+            <div id="delivery-pages" class="page-bar" hidden></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="交付单据"><table class="terms-table"><caption class="sr-only">交付单据</caption><thead><tr><th scope="col">单号</th><th scope="col">阶段</th><th scope="col">日期</th><th scope="col">行数</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead><tbody id="document-list"></tbody></table></div>
+            <div id="document-detail" class="detail"></div>
+          </section>
+          <section data-editor="editor" hidden aria-label="编辑单据">
+            <p id="delivery-registration-origin" class="muted" hidden></p>
+            <div class="form-grid">
+              <label>单据编号<input id="document-no" aria-describedby="delivery-registration-origin" maxlength="64"></label>
+              <label id="document-date-label">单据日期<input id="document-date" type="date"></label>
+              <label id="issue-date-label">下达日期<input id="issue-date" type="date"></label>
+              <label id="actual-date-label">实际交付日期<input id="actual-date" data-help="填写实际发生的交付日期，用于统计已交付数量。" type="date"></label>
+            </div>
+            <div class="form-grid">
+              <label>物料<select id="line-material"></select></label>
+              <label>用途<select id="line-purpose" data-help="赠品和售后换出不增加正常履约量。销售退回须关联原交付。"></select></label>
+              <label>数量<input id="line-quantity" inputmode="decimal"></label>
+              <label>单价<input id="line-price" data-help="单价未知时留空。仅明确免费时填 0。" inputmode="decimal" placeholder="留空为未知，0 为免费"></label>
+              <label>币种<select id="line-currency"></select></label>
+              <label>价税口径<select id="line-tax"></select></label>
+              <label>税率<input id="line-rate" data-help="以小数填写税率，例如 13% 填 0.13。" inputmode="decimal" placeholder="如 0.13"></label>
+              <label id="line-original-label" hidden>退回原交付明细<select id="line-original"></select></label>
+            </div>
+            <div class="fields"><button type="button" id="line-add">添加明细</button><button type="button" id="delivery-merge" data-help="合并后按新明细重新舍入，核对数量和金额后再保存。">合并所选行</button></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="交付明细"><table class="terms-table"><caption class="sr-only">本次交付明细与已分配量</caption><thead><tr><th scope="col">物料</th><th scope="col">用途</th><th scope="col">数量</th><th scope="col">单价</th><th scope="col">已分配</th><th scope="col">分配来源</th><th scope="col">合并</th><th scope="col" colspan="2">操作</th></tr></thead><tbody id="delivery-lines"></tbody></table></div>
+            <p class="empty-state">选择物料并填写数量后，点击「添加明细」。单价未知可以留空。</p>
+            <h3>选中行的来源分配</h3>
+            <div class="form-grid">
+              <label>确认来源<select id="source-obligation-filter"></select></label>
+              <label>计划项<select id="source-plan-filter"></select></label>
+              <label>归属列批<select id="source-batch-filter"></select></label>
+              <label>承接指令源<select id="source-instruction-filter"></select></label>
+              <label>来源数量<input id="source-quantity-filter" data-help="这里只分配已确定的明细数量，分配本身不重新计价。" inputmode="decimal"></label>
+            </div>
+            <div class="fields"><button type="button" id="source-add">加入来源</button></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="来源分配"><table class="terms-table"><caption class="sr-only">选中交付明细的来源分配</caption><thead><tr><th scope="col">确认来源</th><th scope="col">计划项</th><th scope="col">指令源</th><th scope="col">归属列批</th><th scope="col">数量</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead><tbody id="source-lines"></tbody></table></div>
+            <p class="empty-state">选中明细后，可按计划项、列批或指令分配来源。</p>
+            <p id="delivery-unallocated" aria-live="polite"></p>
+            <div class="fields">
+              <button type="button" id="delivery-save-draft" data-help="草稿不占用指令余量，也不计入实际交付。" data-write>预览保存草稿</button>
+              <button type="button" id="delivery-confirm" data-write class="primary">预览下达</button>
+            </div>
+            <section id="delivery-registration-preview" aria-labelledby="delivery-registration-preview-heading" tabindex="-1" hidden>
+              <h4 id="delivery-registration-preview-heading">本次登记预览</h4>
+              <ul id="delivery-registration-preview-lines"></ul>
+            </section>
+          </section>
+        </fieldset>
+      </section>
+      <section data-panel="invoicing" id="invoicing" hidden aria-label="开票"></section>
+      <section data-panel="reports" id="reports" hidden aria-label="报表与模板">
+        <div class="section-heading"><h2>报表与模板</h2><button type="button" id="report-refresh">刷新选择项</button></div>
+        <p id="report-feedback" role="status" aria-live="polite"></p>
+        <fieldset id="report-filters">
+          <legend>生成新版</legend>
+          <div class="form-grid">
+            <label>模板<select id="report-template" data-help="选择报表类型后，只需填写该模板适用的筛选项。">
+              <option value="T01">T01 开票通知单</option><option value="T02">T02 发货单</option>
+              <option value="T03">T03 交付计划日历</option><option value="T04">T04 计划发货清单</option>
+              <option value="T05">T05 包件开票记录汇总</option><option value="T06">T06 月度销售预算</option>
+            </select></label>
+            <label>期间起始<input type="date" id="report-period-start"></label>
+            <label>期间结束<input type="date" id="report-period-end"></label>
+            <label id="report-as-of-label">截至日<input type="date" id="report-as-of" data-help="截至日用于判断已执行记录和剩余量。期间起止决定报表覆盖的日期。"></label>
+            <label>项目<select id="report-project"></select></label>
+            <label>合同<select id="report-agreement"></select></label>
+            <label>包件<select id="report-package"></select></label>
+            <label data-report-template="T01">开票申请<select id="report-request"></select></label>
+            <label data-report-template="T02" hidden>发货单版本<select id="report-delivery-kind"><option value="">请选择</option><option value="instruction">待确认指令版</option><option value="actual">已确认实际版</option></select></label>
+            <label data-report-template="T02" hidden>来源单据（可多选）<select id="report-delivery-documents" multiple size="4"></select></label>
+            <label data-report-template="T03 T04 T06" hidden><span id="report-plan-label">交付计划版本</span><select id="report-plan"></select></label>
+            <label data-report-template="T04" hidden>本次收货地址<select id="report-address"></select></label>
+          </div>
+          <details data-report-template="T05" hidden><summary>质保约定版本</summary><div id="report-warranty" class="form-grid"></div></details>
+          <p id="report-scope-warning" class="error-panel" role="alert" hidden>部分筛选项已失效。请重新选择标记项，再预览新版。</p>
+          <section data-report-template="T06" id="report-budget" hidden aria-label="预算口径">
+            <div class="section-heading"><h3>预算口径与依据</h3></div>
+            <div class="form-grid">
+              <label>预算版本<select id="report-budget-profile"></select></label>
+              <div class="fields">
+                <button type="button" id="report-budget-revise">按所选版本新建修订</button>
+                <button type="button" id="report-budget-next-month">按所选版本起草下月</button>
+              </div>
+            </div>
+            <p id="report-budget-error" class="error-panel" role="alert" hidden></p>
+            <div id="report-budget-rollover" hidden>
+              <p id="report-budget-rollover-summary" role="status"></p>
+              <p id="report-budget-rollover-error" class="error-panel" role="alert" hidden></p>
+              <details id="report-budget-rollover-source">
+                <summary>核对来源预算口径与原预计</summary>
+                <p id="report-budget-rollover-source-config"></p>
+                <div id="report-budget-rollover-source-rows" class="table-scroll" role="region" tabindex="0" aria-label="来源预算预计"></div>
+              </details>
+            </div>
+            <fieldset id="report-budget-editor">
+              <legend>预算配置</legend>
+              <div class="form-grid">
+                <label>版本说明<input id="report-budget-label" maxlength="100"></label>
+                <label>修订序号<input id="report-budget-revision" type="number" min="1" step="1"></label>
+                <label>销售依据<select id="report-budget-basis"><option value="">待确认</option><option value="deliveryForecast">交付预测</option><option value="invoiceForecast">开票预测</option><option value="manualEstimate">期间销售预计</option></select></label>
+                <label>税口径<select id="report-budget-tax"><option value="">待确认</option><option value="exclusive">无税</option><option value="inclusive">含税</option></select></label>
+                <label>币种<select id="report-budget-currency"></select></label>
+                <label>金额单位<select id="report-budget-unit"><option value="">待确认</option><option value="major">币种主单位</option><option value="minor">币种最小单位</option></select></label>
+                <label>预算月份<input id="report-budget-month" type="month"></label>
+                <label>事实截至日<input id="report-budget-cutoff" type="date"></label>
+              </div>
+              <label id="report-budget-rollover-basis-label" hidden>整批新依据（逐行依据优先）
+                <input id="report-budget-rollover-basis" maxlength="1000">
+              </label>
+              <fieldset id="report-estimate-editor">
+                <legend>成本或期间预计</legend>
+                <div class="form-grid">
+                  <label>输入类型<select id="report-estimate-kind"><option value="unitCost">包件物料成本单价</option><option value="periodCost">期间成本预计</option><option value="periodSales">期间销售预计</option></select></label>
+                  <label>项目<select id="report-estimate-project"></select></label>
+                  <label>包件<select id="report-estimate-package"></select></label>
+                  <label id="report-estimate-material-label">物料<select id="report-estimate-material"></select></label>
+                  <label id="report-estimate-amount-label"><span>成本单价（主单位）</span><input id="report-estimate-amount" inputmode="decimal"></label>
+                  <label>依据<input id="report-estimate-basis" maxlength="1000"></label>
+                </div>
+                <p id="report-estimate-warning" class="error-panel" role="alert" hidden>原选范围已失效。请重新选择标记项，再加入或更新预计。</p>
+                <button type="button" id="report-estimate-add">加入预计</button>
+                <button type="button" id="report-estimate-cancel" hidden>取消本行编辑</button>
+              </fieldset>
+              <div id="report-estimates" class="table-scroll" role="region" tabindex="0" aria-label="已加入预算预计"></div>
+              <label id="report-budget-rollover-confirm-label" hidden>
+                <input type="checkbox" id="report-budget-rollover-confirm">
+                我已核对目标月份、销售与税口径、币种、金额单位、事实截至日和当月预计。
+              </label>
+              <button type="button" class="primary" id="report-budget-save">预览保存配置与预计</button>
+            </fieldset>
+            <button type="button" id="report-budget-rollover-cancel" hidden>取消下月草稿</button>
+          </section>
+          <button id="report-preview" data-help="读取并核对当前来源。出现缺项时可在预览中查看原因。" class="primary" type="button">预览新版</button>
+        </fieldset>
+        <fieldset id="report-actions">
+          <legend>当前文件</legend>
+          <p id="report-file-state" role="status" aria-live="polite">尚未生成文件。</p>
+          <div class="fields">
+            <button id="report-generate" data-help="根据当前预览生成 XLSX，再选择「保存当前文件」指定保存位置。" type="button">生成 XLSX 新版</button>
+            <button id="report-save-file" type="button">保存当前文件</button>
+            <button id="report-save-status" data-help="查询原保存请求的结果，避免重复保存。" type="button">查询原保存请求</button>
+            <button id="report-freeze" data-help="保留本次报表数据和来源版本。确认冻结后可单独归档原文件。" type="button">预览冻结新版</button>
+          </div>
+        </fieldset>
+        <section id="report-preview-panel" hidden aria-label="报表预览" tabindex="-1">
+          <div id="report-preview-content"></div>
+        </section>
+        <fieldset id="report-history">
+          <legend>冻结版本与原件</legend>
+          <div class="form-grid">
+            <label>冻结版本<select id="report-edition"></select></label>
+            <label>对比基准<select id="report-compare-with"></select></label>
+          </div>
+          <p id="report-edition-state" role="status" aria-live="polite"></p>
+          <p id="report-edition-documents" class="detail" hidden></p>
+          <div class="fields">
+            <button type="button" id="report-load-edition-documents" data-help="以所选发货单冻结版本的截至月为范围，核对该月各版封存的单号与期间。">核对冻结单号</button>
+            <button type="button" id="report-view-edition">查看冻结数据</button>
+            <button type="button" id="report-compare">对比同范围预算</button>
+            <button type="button" id="report-archive" data-help="将当前原文件与已确认的冻结版本关联，便于原样重印。">归档当前冻结版原件</button>
+            <button type="button" id="report-reopen-original" data-help="读取已归档的原文件，内容不随当前数据更新。">重印原文件</button>
+            <button type="button" id="report-regenerate" data-help="用已冻结的数据生成新文件，若需当时的文件请选择「重印原文件」。">从冻结数据重新生成</button>
+          </div>
+          <div id="report-comparison" class="table-scroll" role="region" tabindex="0" aria-label="预算冻结版本比较" hidden></div>
+        </fieldset>
+      </section>
+      <section data-panel="settings" id="settings" aria-label="设置" hidden>
+
+        <div id="model-settings"></div>
+        <section id="field-protection" aria-labelledby="field-protection-heading">
+          <div class="section-heading"><h2 id="field-protection-heading">插件字段保护</h2><button id="protection-refresh" data-help="重新读取宿主中实际生效的保护范围，不修改字段。" type="button">刷新保护状态</button></div>
+          <p id="protection-summary" role="status" aria-live="polite" data-state="idle">打开设置页时读取宿主保护状态。</p>
+          <div class="fields"><button id="protection-open-host" type="button">打开宿主字段保护设置</button></div>
+          <p id="protection-note" class="muted"></p>
+          <p id="protection-scope" class="muted"></p>
+          <div id="protection-entities" class="table-scroll" aria-label="可保护字段范围（按表）"></div>
+        </section>
+      </section>
+    </div>
+    <div id="leave" hidden role="dialog" aria-describedby="leave-text" aria-modal="true" aria-label="未保存草稿">
+      <p id="leave-text" aria-live="polite">草稿有未保存内容，关闭即丢失。是否丢弃并继续？</p>
+      <button id="leave-cancel" type="button">保留草稿</button>
+      <button id="leave-confirm" type="button">丢弃并继续</button>
+    </div>
+  </main>
+  <script type="module" src="../dist/app.js"></script>
+</body>
+</html>

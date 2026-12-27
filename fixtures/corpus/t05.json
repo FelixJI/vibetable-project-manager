@@ -1,0 +1,24 @@
+{
+  "code": "T05",
+  "title": "包件开票记录汇总",
+  "columns": [
+    { "key": "package", "label": "包件", "type": "text" },
+    { "key": "measure", "label": "计量方式", "type": "text" },
+    { "key": "units", "label": "单元数/范围", "type": "text" },
+    { "key": "inclusiveAmount", "label": "含税金额", "type": "minorAmount" },
+    { "key": "exclusiveAmount", "label": "无税金额", "type": "minorAmount" },
+    { "key": "warrantyHold", "label": "质保金", "type": "minorAmount" },
+    { "key": "bankGuarantee", "label": "保函替代", "type": "text" },
+    { "key": "note", "label": "备注", "type": "text" }
+  ],
+  "syntheticRows": [
+    { "packageCode": "PKG-SYN-01", "measure": "辆", "units": "1/2/5/101", "inclusiveAmountMinor": "11550", "exclusiveAmountMinor": "10221", "warrantyHoldMinor": "500", "bankGuarantee": "保函替代质保金（名义质保比例保留）", "note": "蓝票投影" },
+    { "packageCode": "PKG-SYN-01", "measure": "辆", "units": "101", "inclusiveAmountMinor": "-1155", "exclusiveAmountMinor": "-1022", "warrantyHoldMinor": "0", "bankGuarantee": null, "note": "红票投影：价格折让数量效果 0" }
+  ],
+  "structuralNotes": [
+    "真实蓝红票及归属的投影；本表无票号/票日字段，不充当真实票据源",
+    "质保金不是税额也不是折让；保函替代不减少实际开票、不证明到账",
+    "红票金额取负呈现；数量效果与金额效果分开"
+  ],
+  "dataSource": "实际票据 + 来源归属分配（投影可下钻）"
+}

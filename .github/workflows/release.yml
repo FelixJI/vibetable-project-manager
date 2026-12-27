@@ -1,0 +1,121 @@
+name: release
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 稳定版本发布级别
+        required: true
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+permissions:
+  contents: read # 只有 release 作业提升为 contents: write。
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  VTPLUGIN_MAX_BYTES: "67108864" # 宿主安装包上限 64 MiB（与 ci.yml 一致）。
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: 手动发布只允许 main
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::请从 main 分支运行手动发布。"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # 手动递增需要所有稳定版本标签。
+          persist-credentials: false
+      - name: 计算手动版本或核对推送标签
+        id: version
+        env:
+          VERSION_BUMP: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            version="$(node scripts/release-version.mjs next "$VERSION_BUMP")"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          else
+            version="$(jq -r '.version' plugin/manifest.json)"
+            if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+              echo "::error::标签必须与 manifest 中的稳定版本一致。"
+              exit 1
+            fi
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+    with:
+      upload-artifact: true
+      release-version: ${{ needs.prepare.outputs.version }}
+
+  release:
+    needs: [prepare, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # 创建版本标签与 Release 的唯一写权限。
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: 下载 CI 打包产物
+        uses: actions/download-artifact@v4
+        with:
+          name: project-manager.vtplugin
+          path: dist
+      - name: 核对产物：唯一文件、非空且不超过宿主上限 64 MiB
+        run: |
+          test -f dist/project-manager.vtplugin || { echo "::error::缺少 dist/project-manager.vtplugin"; exit 1; }
+          count="$(find dist -type f | wc -l)"
+          test "$count" -eq 1 || { echo "::error::产物应只含一个文件，实际 $count"; find dist -type f; exit 1; }
+          size="$(stat -c %s dist/project-manager.vtplugin)"
+          test "$size" -gt 0 || { echo "::error::project-manager.vtplugin 为空文件"; exit 1; }
+          test "$size" -le "$VTPLUGIN_MAX_BYTES" || { echo "::error::project-manager.vtplugin 为 $size 字节，超过宿主上限 $VTPLUGIN_MAX_BYTES 字节（64 MiB），不发布"; exit 1; }
+      - name: tag 已有 Release 则拒绝
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::tag $RELEASE_TAG 已存在 Release，禁止覆盖既有 Release 或资产。"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          ref: ${{ github.sha }}
+          path: release-source
+      - name: 核对打包提交并创建标签
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: release-source
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          PACKAGED_COMMIT: ${{ needs.package.outputs.release-commit }}
+        run: |
+          commit="$(node scripts/release-version.mjs commit "$RELEASE_VERSION")"
+          if [[ "$commit" != "$PACKAGED_COMMIT" ]]; then
+            echo "::error::待打标签的提交与 CI 打包提交不一致。"
+            exit 1
+          fi
+          # GITHUB_TOKEN 的 tag 推送不递归触发 release 工作流。
+          git push origin "$commit:refs/tags/$RELEASE_TAG"
+      - name: 创建 Release 并上传唯一资产
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE_TAG" dist/project-manager.vtplugin \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$RELEASE_TAG" --generate-notes
+          echo "发布 $RELEASE_TAG：唯一资产 project-manager.vtplugin（$(stat -c %s dist/project-manager.vtplugin) 字节）。" >> "$GITHUB_STEP_SUMMARY"

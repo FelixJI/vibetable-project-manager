@@ -1,0 +1,23 @@
+{
+  "code": "T03",
+  "title": "交付计划日历",
+  "columns": [
+    { "key": "month", "label": "月", "type": "text" },
+    { "key": "day", "label": "日", "type": "text" },
+    { "key": "weekday", "label": "星期", "type": "text" },
+    { "key": "projectGroup", "label": "项目分组", "type": "text" },
+    { "key": "batchRange", "label": "列范围", "type": "text" },
+    { "key": "measure", "label": "计量", "type": "text" },
+    { "key": "note", "label": "备注", "type": "text" }
+  ],
+  "syntheticRows": [
+    { "month": "2025-07", "day": "01", "weekday": "二", "projectCode": "PRJ-SYN-01", "batchLabels": ["1", "2", "5", "101"], "groupIds": ["g1", "g1", "g2", "g2"], "quotaSchemeIds": ["qts_a", "qts_a", "qts_b", "qts_b"], "measure": "辆", "note": "同编组不同定额；非连续列号原样保留" },
+    { "month": "2025-07", "day": "02", "weekday": "三", "projectCode": "PRJ-SYN-01", "batchLabels": ["01"], "groupIds": ["g1"], "quotaSchemeIds": ["qts_a"], "measure": "列", "note": "前导零标签与 1 是不同标签" }
+  ],
+  "structuralNotes": [
+    "非连续列号（1/2/5/101）同编组可用不同定额方案；不自动补连续号",
+    "选定为计划版本的日粒度投影；跨月跨年须正确；颜色/合并格不是完成事实",
+    "辆/列/批不混加"
+  ],
+  "dataSource": "选定计划版本投影（不另存第二可写账本）"
+}

@@ -1,0 +1,23 @@
+{
+  "code": "T04",
+  "title": "计划发货清单",
+  "columns": [
+    { "key": "package", "label": "包件", "type": "text" },
+    { "key": "batch", "label": "列/批", "type": "text" },
+    { "key": "planDate", "label": "计划发货日期", "type": "date" },
+    { "key": "receiver", "label": "收货人", "type": "text" },
+    { "key": "address", "label": "地址", "type": "text" },
+    { "key": "phone", "label": "电话", "type": "text" },
+    { "key": "note", "label": "备注", "type": "text" }
+  ],
+  "syntheticRows": [
+    { "packageCode": "PKG-SYN-01", "batchLabel": "5", "planDate": "2025-07-15", "receiver": "收件人甲", "address": "合成地址一", "phone": "测试专线甲", "note": "计划未承接范围" },
+    { "packageCode": "PKG-SYN-01", "batchLabel": "101", "planDate": "2025-07-16", "receiver": "收件人乙", "address": "合成地址二", "phone": "测试专线乙", "note": "有效指令未执行范围" }
+  ],
+  "structuralNotes": [
+    "C2 明确是计划日期，不计实际",
+    "计划未承接 + 指令未执行范围各出现一次，不双计",
+    "输出按期间、地点分组"
+  ],
+  "dataSource": "计划版本与独立指令（不造第二形式指令）"
+}

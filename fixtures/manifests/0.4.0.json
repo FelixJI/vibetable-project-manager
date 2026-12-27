@@ -1,0 +1,5671 @@
+{
+  "$schema": "vibetable.plugin-manifest.v2",
+  "pluginId": "pmvt.project-manager",
+  "version": "0.4.0",
+  "displayName": {
+    "zh-CN": "项目履约管理"
+  },
+  "description": {
+    "zh-CN": "在工作区管理项目、包件、物料计划、发货指令与实际交付。"
+  },
+  "compatibility": {
+    "minHostVersion": "0.5.8",
+    "pluginApi": "3.x"
+  },
+  "permissions": {
+    "data": [
+      {
+        "collection": "$active",
+        "operations": [
+          "read",
+          "query"
+        ],
+        "fields": [
+          "*"
+        ]
+      }
+    ],
+    "privateStorage": true,
+    "files": [],
+    "network": {
+      "domains": [],
+      "methods": []
+    },
+    "model": {
+      "contract": "vibetable.plugin-model.v1",
+      "modelId": "pmvt_project_manager",
+      "version": 3,
+      "entities": [
+        {
+          "key": "parties",
+          "label": "主体",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "code",
+              "label": "主体编号",
+              "type": "text"
+            },
+            {
+              "key": "name",
+              "label": "主体名称",
+              "type": "text"
+            },
+            {
+              "key": "kind",
+              "label": "主体类型",
+              "type": "text"
+            },
+            {
+              "key": "addresses",
+              "label": "地址",
+              "type": "relation",
+              "relation": {
+                "entity": "addresses",
+                "field": "party",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "customer_codes",
+              "label": "合同客户物料编码",
+              "type": "relation",
+              "relation": {
+                "entity": "customer_material_codes",
+                "field": "party",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "global_codes",
+              "label": "通用客户物料编码",
+              "type": "relation",
+              "relation": {
+                "entity": "customer_global_codes",
+                "field": "party",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "projects",
+              "label": "项目",
+              "type": "relation",
+              "relation": {
+                "entity": "projects",
+                "field": "customer",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "agreements",
+              "label": "合同与订单",
+              "type": "relation",
+              "relation": {
+                "entity": "agreements",
+                "field": "customer",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "addresses",
+          "label": "地址",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "party",
+              "label": "所属主体",
+              "type": "relation",
+              "relation": {
+                "entity": "parties",
+                "field": "addresses",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "label",
+              "label": "地址标签",
+              "type": "text"
+            },
+            {
+              "key": "region",
+              "label": "地区",
+              "type": "text"
+            },
+            {
+              "key": "detail",
+              "label": "详细地址",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "key": "materials",
+          "label": "物料",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "code",
+              "label": "物料编号",
+              "type": "text"
+            },
+            {
+              "key": "name",
+              "label": "物料名称",
+              "type": "text"
+            },
+            {
+              "key": "spec",
+              "label": "规格图号",
+              "type": "text"
+            },
+            {
+              "key": "unit",
+              "label": "计量单位",
+              "type": "text"
+            },
+            {
+              "key": "customer_codes",
+              "label": "合同客户物料编码",
+              "type": "relation",
+              "relation": {
+                "entity": "customer_material_codes",
+                "field": "material",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "global_codes",
+              "label": "通用客户物料编码",
+              "type": "relation",
+              "relation": {
+                "entity": "customer_global_codes",
+                "field": "material",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "package_materials",
+              "label": "包件物料",
+              "type": "relation",
+              "relation": {
+                "entity": "package_materials",
+                "field": "material",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "quota_items",
+              "label": "定额条目",
+              "type": "relation",
+              "relation": {
+                "entity": "quota_items",
+                "field": "material",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "obligations",
+              "label": "包件物料义务",
+              "type": "relation",
+              "relation": {
+                "entity": "obligations",
+                "field": "material",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "obligation_exceptions",
+              "label": "义务例外",
+              "type": "relation",
+              "relation": {
+                "entity": "obligation_exceptions",
+                "field": "material",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "delivery_lines",
+              "label": "交付真实行",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_lines",
+                "field": "material",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "customer_material_codes",
+          "label": "合同客户物料编码",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "party",
+              "label": "客户主体",
+              "type": "relation",
+              "relation": {
+                "entity": "parties",
+                "field": "customer_codes",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "material",
+              "label": "物料",
+              "type": "relation",
+              "relation": {
+                "entity": "materials",
+                "field": "customer_codes",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "agreement",
+              "label": "合同范围",
+              "type": "relation",
+              "relation": {
+                "entity": "agreements",
+                "field": "customer_codes",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "code",
+              "label": "客户物料编码",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "key": "customer_global_codes",
+          "label": "通用客户物料编码",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "party",
+              "label": "客户主体",
+              "type": "relation",
+              "relation": {
+                "entity": "parties",
+                "field": "global_codes",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "material",
+              "label": "物料",
+              "type": "relation",
+              "relation": {
+                "entity": "materials",
+                "field": "global_codes",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "code",
+              "label": "客户物料编码",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "key": "projects",
+          "label": "项目",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "code",
+              "label": "项目编号",
+              "type": "text"
+            },
+            {
+              "key": "name",
+              "label": "项目名称",
+              "type": "text"
+            },
+            {
+              "key": "customer",
+              "label": "客户主体",
+              "type": "relation",
+              "relation": {
+                "entity": "parties",
+                "field": "projects",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "category",
+              "label": "项目分类",
+              "type": "text"
+            },
+            {
+              "key": "owner",
+              "label": "负责人",
+              "type": "text"
+            },
+            {
+              "key": "packages",
+              "label": "包件",
+              "type": "relation",
+              "relation": {
+                "entity": "packages",
+                "field": "project",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "delivery_lines",
+              "label": "交付真实行",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_lines",
+                "field": "project",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "agreements",
+          "label": "合同与订单",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "code",
+              "label": "合同编号",
+              "type": "text"
+            },
+            {
+              "key": "name",
+              "label": "合同名称",
+              "type": "text"
+            },
+            {
+              "key": "kind",
+              "label": "合同类型",
+              "type": "text"
+            },
+            {
+              "key": "customer",
+              "label": "客户主体",
+              "type": "relation",
+              "relation": {
+                "entity": "parties",
+                "field": "agreements",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "currency",
+              "label": "币种",
+              "type": "text"
+            },
+            {
+              "key": "sign_date",
+              "label": "签订日期",
+              "type": "date"
+            },
+            {
+              "key": "customer_codes",
+              "label": "客户物料编码",
+              "type": "relation",
+              "relation": {
+                "entity": "customer_material_codes",
+                "field": "agreement",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "package_bindings",
+              "label": "包件合同绑定",
+              "type": "relation",
+              "relation": {
+                "entity": "package_agreement_bindings",
+                "field": "agreement",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "price_versions",
+              "label": "价格版本",
+              "type": "relation",
+              "relation": {
+                "entity": "price_versions",
+                "field": "agreement",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "special_terms_basis",
+              "label": "特殊条款依据",
+              "type": "relation",
+              "relation": {
+                "entity": "special_terms",
+                "field": "basis_reference",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "standard_terms_basis",
+              "label": "普通条款依据",
+              "type": "relation",
+              "relation": {
+                "entity": "standard_terms",
+                "field": "basis_reference",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "delivery_documents",
+              "label": "交付单据",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_documents",
+                "field": "agreement",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "packages",
+          "label": "包件",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "code",
+              "label": "包件编号",
+              "type": "text"
+            },
+            {
+              "key": "name",
+              "label": "包件名称",
+              "type": "text"
+            },
+            {
+              "key": "project",
+              "label": "所属项目",
+              "type": "relation",
+              "relation": {
+                "entity": "projects",
+                "field": "packages",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "acceptance_date",
+              "label": "验收日期",
+              "type": "date"
+            },
+            {
+              "key": "delivery_date",
+              "label": "交付日期",
+              "type": "date"
+            },
+            {
+              "key": "audit_date",
+              "label": "审计日期",
+              "type": "date"
+            },
+            {
+              "key": "explicit_start_date",
+              "label": "约定起算日期",
+              "type": "date"
+            },
+            {
+              "key": "agreement_binding",
+              "label": "合同绑定",
+              "type": "relation",
+              "relation": {
+                "entity": "package_agreement_bindings",
+                "field": "package",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "materials",
+              "label": "包件物料",
+              "type": "relation",
+              "relation": {
+                "entity": "package_materials",
+                "field": "package",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "terms_drafts",
+              "label": "条款草稿",
+              "type": "relation",
+              "relation": {
+                "entity": "terms_drafts",
+                "field": "package",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "standard_terms",
+              "label": "普通条款",
+              "type": "relation",
+              "relation": {
+                "entity": "standard_terms",
+                "field": "package",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "special_terms",
+              "label": "特殊条款",
+              "type": "relation",
+              "relation": {
+                "entity": "special_terms",
+                "field": "package",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "column_batches",
+              "label": "列批",
+              "type": "relation",
+              "relation": {
+                "entity": "column_batches",
+                "field": "package",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "obligations",
+              "label": "包件物料义务",
+              "type": "relation",
+              "relation": {
+                "entity": "obligations",
+                "field": "package",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "obligation_exceptions",
+              "label": "义务例外",
+              "type": "relation",
+              "relation": {
+                "entity": "obligation_exceptions",
+                "field": "package",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "delivery_series",
+              "label": "交付计划系列",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_series",
+                "field": "package",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "invoice_series",
+              "label": "开票计划系列",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_series",
+                "field": "package",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "delivery_lines",
+              "label": "交付真实行",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_lines",
+                "field": "package",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "package_agreement_bindings",
+          "label": "包件合同绑定",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "package",
+              "label": "包件",
+              "type": "relation",
+              "relation": {
+                "entity": "packages",
+                "field": "agreement_binding",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "agreement",
+              "label": "合同",
+              "type": "relation",
+              "relation": {
+                "entity": "agreements",
+                "field": "package_bindings",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "state",
+              "label": "绑定状态",
+              "type": "text"
+            },
+            {
+              "key": "bound_date",
+              "label": "绑定日期",
+              "type": "date"
+            }
+          ]
+        },
+        {
+          "key": "package_materials",
+          "label": "包件物料",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "package",
+              "label": "包件",
+              "type": "relation",
+              "relation": {
+                "entity": "packages",
+                "field": "materials",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "material",
+              "label": "物料",
+              "type": "relation",
+              "relation": {
+                "entity": "materials",
+                "field": "package_materials",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "quantity",
+              "label": "数量（草稿）",
+              "type": "text"
+            },
+            {
+              "key": "note",
+              "label": "备注",
+              "type": "text"
+            },
+            {
+              "key": "price_version",
+              "label": "价格版本",
+              "type": "relation",
+              "relation": {
+                "entity": "price_versions",
+                "field": "package_materials",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "obligations",
+              "label": "确认义务来源",
+              "type": "relation",
+              "relation": {
+                "entity": "obligations",
+                "field": "draft_source",
+                "cardinality": "one"
+              }
+            }
+          ]
+        },
+        {
+          "key": "price_versions",
+          "label": "价格版本",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "code",
+              "label": "价格版本编号",
+              "type": "text"
+            },
+            {
+              "key": "version",
+              "label": "版本号",
+              "type": "number",
+              "precision": "integer"
+            },
+            {
+              "key": "minimum",
+              "label": "单价下界",
+              "type": "text"
+            },
+            {
+              "key": "version_minimum",
+              "label": "版本下界",
+              "type": "text"
+            },
+            {
+              "key": "guard_target",
+              "label": "价格守卫目标",
+              "type": "relation",
+              "relation": {
+                "entity": "price_versions",
+                "field": "guarded_by",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "guarded_by",
+              "label": "价格守卫来源",
+              "type": "relation",
+              "relation": {
+                "entity": "price_versions",
+                "field": "guard_target",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "price_coefficient",
+              "label": "单价系数",
+              "type": "text"
+            },
+            {
+              "key": "price_scale",
+              "label": "单价标度",
+              "type": "text"
+            },
+            {
+              "key": "currency",
+              "label": "币种",
+              "type": "text"
+            },
+            {
+              "key": "effective_date",
+              "label": "生效日期",
+              "type": "date"
+            },
+            {
+              "key": "agreement",
+              "label": "所属合同",
+              "type": "relation",
+              "relation": {
+                "entity": "agreements",
+                "field": "price_versions",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "package_materials",
+              "label": "包件物料",
+              "type": "relation",
+              "relation": {
+                "entity": "package_materials",
+                "field": "price_version",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "obligations",
+              "label": "义务价格引用",
+              "type": "relation",
+              "relation": {
+                "entity": "obligations",
+                "field": "price_version",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "delivery_lines",
+              "label": "交付真实行",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_lines",
+                "field": "price_version",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "terms_drafts",
+          "label": "条款草稿",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update",
+            "delete"
+          ],
+          "fields": [
+            {
+              "key": "warranty_duration_value",
+              "label": "质保时长",
+              "type": "text"
+            },
+            {
+              "key": "warranty_duration_unit",
+              "label": "质保时长单位",
+              "type": "text"
+            },
+            {
+              "key": "warranty_start_rule",
+              "label": "质保起算规则",
+              "type": "text"
+            },
+            {
+              "key": "package",
+              "label": "包件",
+              "type": "relation",
+              "relation": {
+                "entity": "packages",
+                "field": "terms_drafts",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "kind",
+              "label": "草稿类型",
+              "type": "text"
+            },
+            {
+              "key": "r1",
+              "label": "预付款比例（原样）",
+              "type": "text"
+            },
+            {
+              "key": "r2",
+              "label": "到货款比例（原样）",
+              "type": "text"
+            },
+            {
+              "key": "r3",
+              "label": "验收款比例（原样）",
+              "type": "text"
+            },
+            {
+              "key": "r4",
+              "label": "审计款比例（原样）",
+              "type": "text"
+            },
+            {
+              "key": "r5",
+              "label": "质保金比例（原样）",
+              "type": "text"
+            },
+            {
+              "key": "base_kind",
+              "label": "基数口径（草稿）",
+              "type": "text"
+            },
+            {
+              "key": "total_ratio",
+              "label": "特殊约定总额（原样）",
+              "type": "text"
+            },
+            {
+              "key": "basis_kind",
+              "label": "特殊口径",
+              "type": "text"
+            },
+            {
+              "key": "basis_reference",
+              "label": "依据合同ID（草稿）",
+              "type": "text"
+            },
+            {
+              "key": "b1",
+              "label": "阶段1基数",
+              "type": "text"
+            },
+            {
+              "key": "t1",
+              "label": "阶段1触发",
+              "type": "text"
+            },
+            {
+              "key": "d1",
+              "label": "阶段1期限",
+              "type": "text"
+            },
+            {
+              "key": "g1",
+              "label": "阶段1保函替代",
+              "type": "bool"
+            },
+            {
+              "key": "e1",
+              "label": "阶段1触发规则",
+              "type": "text"
+            },
+            {
+              "key": "b2",
+              "label": "阶段2基数",
+              "type": "text"
+            },
+            {
+              "key": "t2",
+              "label": "阶段2触发",
+              "type": "text"
+            },
+            {
+              "key": "d2",
+              "label": "阶段2期限",
+              "type": "text"
+            },
+            {
+              "key": "g2",
+              "label": "阶段2保函替代",
+              "type": "bool"
+            },
+            {
+              "key": "e2",
+              "label": "阶段2触发规则",
+              "type": "text"
+            },
+            {
+              "key": "b3",
+              "label": "阶段3基数",
+              "type": "text"
+            },
+            {
+              "key": "t3",
+              "label": "阶段3触发",
+              "type": "text"
+            },
+            {
+              "key": "d3",
+              "label": "阶段3期限",
+              "type": "text"
+            },
+            {
+              "key": "g3",
+              "label": "阶段3保函替代",
+              "type": "bool"
+            },
+            {
+              "key": "e3",
+              "label": "阶段3触发规则",
+              "type": "text"
+            },
+            {
+              "key": "b4",
+              "label": "阶段4基数",
+              "type": "text"
+            },
+            {
+              "key": "t4",
+              "label": "阶段4触发",
+              "type": "text"
+            },
+            {
+              "key": "d4",
+              "label": "阶段4期限",
+              "type": "text"
+            },
+            {
+              "key": "g4",
+              "label": "阶段4保函替代",
+              "type": "bool"
+            },
+            {
+              "key": "e4",
+              "label": "阶段4触发规则",
+              "type": "text"
+            },
+            {
+              "key": "b5",
+              "label": "阶段5基数",
+              "type": "text"
+            },
+            {
+              "key": "t5",
+              "label": "阶段5触发",
+              "type": "text"
+            },
+            {
+              "key": "d5",
+              "label": "阶段5期限",
+              "type": "text"
+            },
+            {
+              "key": "g5",
+              "label": "阶段5保函替代",
+              "type": "bool"
+            },
+            {
+              "key": "e5",
+              "label": "阶段5触发规则",
+              "type": "text"
+            },
+            {
+              "key": "note",
+              "label": "备注",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "key": "standard_terms",
+          "label": "普通条款",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "guard_target",
+              "label": "基数守卫目标",
+              "type": "relation",
+              "relation": {
+                "entity": "standard_terms",
+                "field": "guarded_by",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "guarded_by",
+              "label": "基数守卫来源",
+              "type": "relation",
+              "relation": {
+                "entity": "standard_terms",
+                "field": "guard_target",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "base_maximum",
+              "label": "基数金额上界",
+              "type": "text"
+            },
+            {
+              "key": "warranty_duration_value",
+              "label": "质保时长",
+              "type": "text"
+            },
+            {
+              "key": "warranty_duration_unit",
+              "label": "质保时长单位",
+              "type": "text"
+            },
+            {
+              "key": "warranty_start_rule",
+              "label": "质保起算规则",
+              "type": "text"
+            },
+            {
+              "key": "currency",
+              "label": "版本币种",
+              "type": "text"
+            },
+            {
+              "key": "package",
+              "label": "包件",
+              "type": "relation",
+              "relation": {
+                "entity": "packages",
+                "field": "standard_terms",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "total_ratio",
+              "label": "比例总额",
+              "type": "text"
+            },
+            {
+              "key": "expected_stages",
+              "label": "阶段数",
+              "type": "text"
+            },
+            {
+              "key": "base_amount",
+              "label": "本包件共同基数",
+              "type": "text"
+            },
+            {
+              "key": "base_kind",
+              "label": "基数口径",
+              "type": "text"
+            },
+            {
+              "key": "basis_reference",
+              "label": "依据合同",
+              "type": "relation",
+              "relation": {
+                "entity": "agreements",
+                "field": "standard_terms_basis",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "note",
+              "label": "变更依据补充",
+              "type": "text"
+            },
+            {
+              "key": "stages",
+              "label": "条款阶段",
+              "type": "relation",
+              "relation": {
+                "entity": "standard_stages",
+                "field": "terms",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "standard_stages",
+          "label": "普通条款阶段",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "terms",
+              "label": "所属条款",
+              "type": "relation",
+              "relation": {
+                "entity": "standard_terms",
+                "field": "stages",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "name",
+              "label": "阶段名称",
+              "type": "text"
+            },
+            {
+              "key": "ratio",
+              "label": "阶段比例（百分数）",
+              "type": "text"
+            },
+            {
+              "key": "unit_count",
+              "label": "阶段计数",
+              "type": "text"
+            },
+            {
+              "key": "minimum",
+              "label": "比例下界",
+              "type": "text"
+            },
+            {
+              "key": "trigger",
+              "label": "触发规则",
+              "type": "text"
+            },
+            {
+              "key": "due_days",
+              "label": "触发后期限天数",
+              "type": "text"
+            },
+            {
+              "key": "bank_guarantee",
+              "label": "约定保函替代",
+              "type": "bool"
+            },
+            {
+              "key": "trigger_note",
+              "label": "触发说明",
+              "type": "text"
+            },
+            {
+              "key": "guard_target",
+              "label": "比例守卫目标",
+              "type": "relation",
+              "relation": {
+                "entity": "standard_stages",
+                "field": "guarded_by",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "guarded_by",
+              "label": "比例守卫来源",
+              "type": "relation",
+              "relation": {
+                "entity": "standard_stages",
+                "field": "guard_target",
+                "cardinality": "one"
+              }
+            }
+          ]
+        },
+        {
+          "key": "special_terms",
+          "label": "特殊条款",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "warranty_duration_value",
+              "label": "质保时长",
+              "type": "text"
+            },
+            {
+              "key": "warranty_duration_unit",
+              "label": "质保时长单位",
+              "type": "text"
+            },
+            {
+              "key": "warranty_start_rule",
+              "label": "质保起算规则",
+              "type": "text"
+            },
+            {
+              "key": "currency",
+              "label": "版本币种",
+              "type": "text"
+            },
+            {
+              "key": "package",
+              "label": "包件",
+              "type": "relation",
+              "relation": {
+                "entity": "packages",
+                "field": "special_terms",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "total_ratio",
+              "label": "特殊约定总额",
+              "type": "text"
+            },
+            {
+              "key": "expected_stages",
+              "label": "阶段数",
+              "type": "text"
+            },
+            {
+              "key": "basis_kind",
+              "label": "特殊口径",
+              "type": "text"
+            },
+            {
+              "key": "basis_reference",
+              "label": "依据合同",
+              "type": "relation",
+              "relation": {
+                "entity": "agreements",
+                "field": "special_terms_basis",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "note",
+              "label": "备注",
+              "type": "text"
+            },
+            {
+              "key": "stages",
+              "label": "条款阶段",
+              "type": "relation",
+              "relation": {
+                "entity": "special_stages",
+                "field": "terms",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "special_stages",
+          "label": "特殊条款阶段",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "base_maximum",
+              "label": "基数金额上界",
+              "type": "text"
+            },
+            {
+              "key": "terms",
+              "label": "所属条款",
+              "type": "relation",
+              "relation": {
+                "entity": "special_terms",
+                "field": "stages",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "name",
+              "label": "阶段名称",
+              "type": "text"
+            },
+            {
+              "key": "ratio",
+              "label": "阶段比例（百分数）",
+              "type": "text"
+            },
+            {
+              "key": "unit_count",
+              "label": "阶段计数",
+              "type": "text"
+            },
+            {
+              "key": "minimum",
+              "label": "比例下界",
+              "type": "text"
+            },
+            {
+              "key": "maximum",
+              "label": "比例上界",
+              "type": "text"
+            },
+            {
+              "key": "base_kind",
+              "label": "金额口径",
+              "type": "text"
+            },
+            {
+              "key": "base_amount",
+              "label": "本包件阶段基数",
+              "type": "text"
+            },
+            {
+              "key": "trigger",
+              "label": "触发规则",
+              "type": "text"
+            },
+            {
+              "key": "due_days",
+              "label": "触发后期限天数",
+              "type": "text"
+            },
+            {
+              "key": "bank_guarantee",
+              "label": "约定保函替代",
+              "type": "bool"
+            },
+            {
+              "key": "trigger_note",
+              "label": "触发说明",
+              "type": "text"
+            },
+            {
+              "key": "guard_target",
+              "label": "比例守卫目标",
+              "type": "relation",
+              "relation": {
+                "entity": "special_stages",
+                "field": "guarded_by",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "guarded_by",
+              "label": "比例守卫来源",
+              "type": "relation",
+              "relation": {
+                "entity": "special_stages",
+                "field": "guard_target",
+                "cardinality": "one"
+              }
+            }
+          ]
+        },
+        {
+          "key": "quota_schemes",
+          "label": "定额方案版本",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "code",
+              "label": "定额方案编号",
+              "type": "text"
+            },
+            {
+              "key": "version",
+              "label": "方案版本号",
+              "type": "number",
+              "precision": "integer"
+            },
+            {
+              "key": "name",
+              "label": "方案名称",
+              "type": "text"
+            },
+            {
+              "key": "expected_items",
+              "label": "定额条目数",
+              "type": "text"
+            },
+            {
+              "key": "status",
+              "label": "方案状态",
+              "type": "text"
+            },
+            {
+              "key": "items",
+              "label": "定额条目",
+              "type": "relation",
+              "relation": {
+                "entity": "quota_items",
+                "field": "scheme",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "uses",
+              "label": "定额选用记录",
+              "type": "relation",
+              "relation": {
+                "entity": "batch_quota_uses",
+                "field": "quota_scheme",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "quota_items",
+          "label": "定额条目",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "scheme",
+              "label": "所属方案",
+              "type": "relation",
+              "relation": {
+                "entity": "quota_schemes",
+                "field": "items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "material",
+              "label": "定额物料",
+              "type": "relation",
+              "relation": {
+                "entity": "materials",
+                "field": "quota_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "unit_quantity",
+              "label": "单位定额量",
+              "type": "text"
+            },
+            {
+              "key": "confirmed",
+              "label": "定额确认标记",
+              "type": "text"
+            },
+            {
+              "key": "delivery_plan_logical_items",
+              "label": "交付计划逻辑项",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_logical_items",
+                "field": "quota_item",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "invoice_plan_logical_items",
+              "label": "开票计划逻辑项",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_plan_logical_items",
+                "field": "quota_item",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "column_batches",
+          "label": "列批",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update",
+            "delete"
+          ],
+          "fields": [
+            {
+              "key": "package",
+              "label": "所属包件",
+              "type": "relation",
+              "relation": {
+                "entity": "packages",
+                "field": "column_batches",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "label",
+              "label": "列批标签",
+              "type": "text"
+            },
+            {
+              "key": "group_id",
+              "label": "编组",
+              "type": "text"
+            },
+            {
+              "key": "uses",
+              "label": "定额选用记录",
+              "type": "relation",
+              "relation": {
+                "entity": "batch_quota_uses",
+                "field": "batch",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "delivery_plan_logical_items",
+              "label": "交付计划来源",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_logical_items",
+                "field": "column_batch",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "invoice_plan_logical_items",
+              "label": "开票计划来源",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_plan_logical_items",
+                "field": "column_batch",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "exceptions",
+              "label": "义务例外",
+              "type": "relation",
+              "relation": {
+                "entity": "obligation_exceptions",
+                "field": "column_batch",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "delivery_sources",
+              "label": "交付来源分配",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_sources",
+                "field": "column_batch",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "batch_quota_uses",
+          "label": "定额选用记录",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "batch",
+              "label": "所属列批",
+              "type": "relation",
+              "relation": {
+                "entity": "column_batches",
+                "field": "uses",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "quota_scheme",
+              "label": "选用的定额版本",
+              "type": "relation",
+              "relation": {
+                "entity": "quota_schemes",
+                "field": "uses",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "seq",
+              "label": "选用序号",
+              "type": "number",
+              "precision": "integer"
+            },
+            {
+              "key": "confirmed",
+              "label": "选用确认标记",
+              "type": "text"
+            },
+            {
+              "key": "delivery_plan_logical_items",
+              "label": "交付计划来源",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_logical_items",
+                "field": "quota_use",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "invoice_plan_logical_items",
+              "label": "开票计划来源",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_plan_logical_items",
+                "field": "quota_use",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "obligations",
+          "label": "包件物料义务",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "package",
+              "label": "所属包件",
+              "type": "relation",
+              "relation": {
+                "entity": "packages",
+                "field": "obligations",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "material",
+              "label": "义务物料",
+              "type": "relation",
+              "relation": {
+                "entity": "materials",
+                "field": "obligations",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "unit",
+              "label": "计量单位",
+              "type": "text"
+            },
+            {
+              "key": "quantity",
+              "label": "确认数量",
+              "type": "text"
+            },
+            {
+              "key": "unpriced_currency",
+              "label": "无价格版本时的币种",
+              "type": "text"
+            },
+            {
+              "key": "price_version",
+              "label": "价格依据",
+              "type": "relation",
+              "relation": {
+                "entity": "price_versions",
+                "field": "obligations",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "draft_source",
+              "label": "草稿来源",
+              "type": "relation",
+              "relation": {
+                "entity": "package_materials",
+                "field": "obligations",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "source_key",
+              "label": "合法来源标识",
+              "type": "text"
+            },
+            {
+              "key": "basis_note",
+              "label": "依据说明",
+              "type": "text"
+            },
+            {
+              "key": "confirmed",
+              "label": "确认标记",
+              "type": "text"
+            },
+            {
+              "key": "exceptions",
+              "label": "义务例外",
+              "type": "relation",
+              "relation": {
+                "entity": "obligation_exceptions",
+                "field": "obligation",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "delivery_plan_items",
+              "label": "交付计划项",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_items",
+                "field": "obligation",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "invoice_plan_items",
+              "label": "开票计划项",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_plan_items",
+                "field": "obligation",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "delivery_plan_logical_items",
+              "label": "交付逻辑来源",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_logical_items",
+                "field": "obligation",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "invoice_plan_logical_items",
+              "label": "开票逻辑来源",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_plan_logical_items",
+                "field": "obligation",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "delivery_sources",
+              "label": "交付来源分配",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_sources",
+                "field": "obligation",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "obligation_exceptions",
+          "label": "义务例外",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update",
+            "delete"
+          ],
+          "fields": [
+            {
+              "key": "package",
+              "label": "所属包件",
+              "type": "relation",
+              "relation": {
+                "entity": "packages",
+                "field": "obligation_exceptions",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "material",
+              "label": "例外物料",
+              "type": "relation",
+              "relation": {
+                "entity": "materials",
+                "field": "obligation_exceptions",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "column_batch",
+              "label": "归属列批",
+              "type": "relation",
+              "relation": {
+                "entity": "column_batches",
+                "field": "exceptions",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "obligation",
+              "label": "关联义务",
+              "type": "relation",
+              "relation": {
+                "entity": "obligations",
+                "field": "exceptions",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "unit_quantity",
+              "label": "单位例外量",
+              "type": "text"
+            },
+            {
+              "key": "reason",
+              "label": "例外原因",
+              "type": "text"
+            },
+            {
+              "key": "confirmed",
+              "label": "例外确认标记",
+              "type": "text"
+            },
+            {
+              "key": "delivery_plan_logical_items",
+              "label": "交付计划逻辑项",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_logical_items",
+                "field": "exception",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "invoice_plan_logical_items",
+              "label": "开票计划逻辑项",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_plan_logical_items",
+                "field": "exception",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "delivery_series",
+          "label": "交付计划系列",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update",
+            "delete"
+          ],
+          "fields": [
+            {
+              "key": "package",
+              "label": "所属包件",
+              "type": "relation",
+              "relation": {
+                "entity": "packages",
+                "field": "delivery_series",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "code",
+              "label": "系列编号",
+              "type": "text"
+            },
+            {
+              "key": "current_version",
+              "label": "当前生效版本",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_versions",
+                "field": "current_of",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "versions",
+              "label": "计划版本",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_versions",
+                "field": "series",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "logical_items",
+              "label": "逻辑计划项",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_logical_items",
+                "field": "series",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "delivery_plan_versions",
+          "label": "交付计划版本",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "series",
+              "label": "所属系列",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_series",
+                "field": "versions",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "version",
+              "label": "版本号",
+              "type": "number",
+              "precision": "integer"
+            },
+            {
+              "key": "expected_items",
+              "label": "快照行数",
+              "type": "text"
+            },
+            {
+              "key": "confirmed",
+              "label": "确认标记",
+              "type": "text"
+            },
+            {
+              "key": "current_of",
+              "label": "当前指针来源",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_series",
+                "field": "current_version",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "items",
+              "label": "计划项",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_items",
+                "field": "plan_version",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "delivery_plan_logical_items",
+          "label": "交付逻辑计划项",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "series",
+              "label": "所属系列",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_series",
+                "field": "logical_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "note",
+              "label": "备注",
+              "type": "text"
+            },
+            {
+              "key": "plan_items",
+              "label": "计划项行",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_items",
+                "field": "logical_item",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "column_batch",
+              "label": "归属列批",
+              "type": "relation",
+              "relation": {
+                "entity": "column_batches",
+                "field": "delivery_plan_logical_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "quota_use",
+              "label": "采用的定额选用",
+              "type": "relation",
+              "relation": {
+                "entity": "batch_quota_uses",
+                "field": "delivery_plan_logical_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "obligation",
+              "label": "确认义务",
+              "type": "relation",
+              "relation": {
+                "entity": "obligations",
+                "field": "delivery_plan_logical_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "confirmed",
+              "label": "确认标记",
+              "type": "text"
+            },
+            {
+              "key": "exception",
+              "label": "采用的确认例外",
+              "type": "relation",
+              "relation": {
+                "entity": "obligation_exceptions",
+                "field": "delivery_plan_logical_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "quota_item",
+              "label": "采用的定额物料条目",
+              "type": "relation",
+              "relation": {
+                "entity": "quota_items",
+                "field": "delivery_plan_logical_items",
+                "cardinality": "one"
+              }
+            }
+          ]
+        },
+        {
+          "key": "delivery_plan_items",
+          "label": "交付计划项",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "plan_version",
+              "label": "所属版本",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_versions",
+                "field": "items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "logical_item",
+              "label": "逻辑计划项",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_logical_items",
+                "field": "plan_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "share",
+              "label": "份额序号",
+              "type": "number",
+              "precision": "integer"
+            },
+            {
+              "key": "obligation",
+              "label": "确认义务",
+              "type": "relation",
+              "relation": {
+                "entity": "obligations",
+                "field": "delivery_plan_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "quantity",
+              "label": "计划数量",
+              "type": "text"
+            },
+            {
+              "key": "plan_date",
+              "label": "计划日期",
+              "type": "date"
+            },
+            {
+              "key": "confirmed",
+              "label": "确认标记",
+              "type": "text"
+            },
+            {
+              "key": "delivery_sources",
+              "label": "交付来源分配",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_sources",
+                "field": "plan_item",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "invoice_series",
+          "label": "开票计划系列",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update",
+            "delete"
+          ],
+          "fields": [
+            {
+              "key": "package",
+              "label": "所属包件",
+              "type": "relation",
+              "relation": {
+                "entity": "packages",
+                "field": "invoice_series",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "code",
+              "label": "系列编号",
+              "type": "text"
+            },
+            {
+              "key": "current_version",
+              "label": "当前生效版本",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_plan_versions",
+                "field": "current_of",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "versions",
+              "label": "计划版本",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_plan_versions",
+                "field": "series",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "logical_items",
+              "label": "逻辑计划项",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_plan_logical_items",
+                "field": "series",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "invoice_plan_versions",
+          "label": "开票计划版本",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "series",
+              "label": "所属系列",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_series",
+                "field": "versions",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "version",
+              "label": "版本号",
+              "type": "number",
+              "precision": "integer"
+            },
+            {
+              "key": "expected_items",
+              "label": "快照行数",
+              "type": "text"
+            },
+            {
+              "key": "confirmed",
+              "label": "确认标记",
+              "type": "text"
+            },
+            {
+              "key": "current_of",
+              "label": "当前指针来源",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_series",
+                "field": "current_version",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "items",
+              "label": "计划项",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_plan_items",
+                "field": "plan_version",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "invoice_plan_logical_items",
+          "label": "开票逻辑计划项",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "series",
+              "label": "所属系列",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_series",
+                "field": "logical_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "note",
+              "label": "备注",
+              "type": "text"
+            },
+            {
+              "key": "plan_items",
+              "label": "计划项行",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_plan_items",
+                "field": "logical_item",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "column_batch",
+              "label": "归属列批",
+              "type": "relation",
+              "relation": {
+                "entity": "column_batches",
+                "field": "invoice_plan_logical_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "quota_use",
+              "label": "采用的定额选用",
+              "type": "relation",
+              "relation": {
+                "entity": "batch_quota_uses",
+                "field": "invoice_plan_logical_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "obligation",
+              "label": "确认义务",
+              "type": "relation",
+              "relation": {
+                "entity": "obligations",
+                "field": "invoice_plan_logical_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "confirmed",
+              "label": "确认标记",
+              "type": "text"
+            },
+            {
+              "key": "exception",
+              "label": "采用的确认例外",
+              "type": "relation",
+              "relation": {
+                "entity": "obligation_exceptions",
+                "field": "invoice_plan_logical_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "quota_item",
+              "label": "采用的定额物料条目",
+              "type": "relation",
+              "relation": {
+                "entity": "quota_items",
+                "field": "invoice_plan_logical_items",
+                "cardinality": "one"
+              }
+            }
+          ]
+        },
+        {
+          "key": "invoice_plan_items",
+          "label": "开票计划项",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update"
+          ],
+          "fields": [
+            {
+              "key": "plan_version",
+              "label": "所属版本",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_plan_versions",
+                "field": "items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "logical_item",
+              "label": "逻辑计划项",
+              "type": "relation",
+              "relation": {
+                "entity": "invoice_plan_logical_items",
+                "field": "plan_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "share",
+              "label": "份额序号",
+              "type": "number",
+              "precision": "integer"
+            },
+            {
+              "key": "obligation",
+              "label": "确认义务",
+              "type": "relation",
+              "relation": {
+                "entity": "obligations",
+                "field": "invoice_plan_items",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "quantity",
+              "label": "计划数量",
+              "type": "text"
+            },
+            {
+              "key": "plan_date",
+              "label": "计划日期",
+              "type": "date"
+            },
+            {
+              "key": "confirmed",
+              "label": "确认标记",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "key": "delivery_documents",
+          "label": "交付单据",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update",
+            "delete"
+          ],
+          "fields": [
+            {
+              "key": "document_no",
+              "label": "单据编号",
+              "type": "text"
+            },
+            {
+              "key": "phase",
+              "label": "单据阶段",
+              "type": "text"
+            },
+            {
+              "key": "date",
+              "label": "业务日期",
+              "type": "date"
+            },
+            {
+              "key": "note",
+              "label": "备注",
+              "type": "text"
+            },
+            {
+              "key": "closed_date",
+              "label": "关闭日期",
+              "type": "date"
+            },
+            {
+              "key": "closed_reason",
+              "label": "关闭原因",
+              "type": "text"
+            },
+            {
+              "key": "source_revision",
+              "label": "来源守卫序号",
+              "type": "number",
+              "precision": "integer"
+            },
+            {
+              "key": "agreement",
+              "label": "合同快照",
+              "type": "relation",
+              "relation": {
+                "entity": "agreements",
+                "field": "delivery_documents",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "transferred_to",
+              "label": "转入指令",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_documents",
+                "field": "transferred_from_documents",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "transferred_from_documents",
+              "label": "原转出指令",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_documents",
+                "field": "transferred_to",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "lines",
+              "label": "真实行",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_lines",
+                "field": "document",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "delivery_lines",
+          "label": "交付真实行",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update",
+            "delete"
+          ],
+          "fields": [
+            {
+              "key": "order",
+              "label": "行序",
+              "type": "number",
+              "precision": "integer"
+            },
+            {
+              "key": "unit",
+              "label": "计量单位快照",
+              "type": "text"
+            },
+            {
+              "key": "purpose",
+              "label": "交付用途",
+              "type": "text"
+            },
+            {
+              "key": "quantity",
+              "label": "真实数量",
+              "type": "text"
+            },
+            {
+              "key": "price_note",
+              "label": "价格依据说明",
+              "type": "text"
+            },
+            {
+              "key": "unit_price",
+              "label": "精确单价",
+              "type": "text"
+            },
+            {
+              "key": "currency",
+              "label": "币种快照",
+              "type": "text"
+            },
+            {
+              "key": "tax_basis",
+              "label": "价税口径",
+              "type": "text"
+            },
+            {
+              "key": "tax_rate",
+              "label": "税率快照",
+              "type": "text"
+            },
+            {
+              "key": "net_amount",
+              "label": "净额最小单位",
+              "type": "text"
+            },
+            {
+              "key": "tax_amount",
+              "label": "税额最小单位",
+              "type": "text"
+            },
+            {
+              "key": "gross_amount",
+              "label": "价税合计最小单位",
+              "type": "text"
+            },
+            {
+              "key": "document",
+              "label": "所属交付单据",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_documents",
+                "field": "lines",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "package",
+              "label": "单一包件快照",
+              "type": "relation",
+              "relation": {
+                "entity": "packages",
+                "field": "delivery_lines",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "project",
+              "label": "项目快照",
+              "type": "relation",
+              "relation": {
+                "entity": "projects",
+                "field": "delivery_lines",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "material",
+              "label": "交付物料",
+              "type": "relation",
+              "relation": {
+                "entity": "materials",
+                "field": "delivery_lines",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "price_version",
+              "label": "价格依据版本",
+              "type": "relation",
+              "relation": {
+                "entity": "price_versions",
+                "field": "delivery_lines",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "original_line",
+              "label": "原正常交付行",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_lines",
+                "field": "return_lines",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "return_lines",
+              "label": "关联销售退回行",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_lines",
+                "field": "original_line",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "sources",
+              "label": "来源分配",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_sources",
+                "field": "owner_line",
+                "cardinality": "many"
+              }
+            }
+          ]
+        },
+        {
+          "key": "delivery_sources",
+          "label": "交付来源分配",
+          "operations": [
+            "read",
+            "query",
+            "create",
+            "update",
+            "delete"
+          ],
+          "fields": [
+            {
+              "key": "order",
+              "label": "来源序",
+              "type": "number",
+              "precision": "integer"
+            },
+            {
+              "key": "quantity",
+              "label": "来源数量",
+              "type": "text"
+            },
+            {
+              "key": "net_amount",
+              "label": "分配净额最小单位",
+              "type": "text"
+            },
+            {
+              "key": "tax_amount",
+              "label": "分配税额最小单位",
+              "type": "text"
+            },
+            {
+              "key": "gross_amount",
+              "label": "分配价税合计最小单位",
+              "type": "text"
+            },
+            {
+              "key": "owner_line",
+              "label": "所属真实行",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_lines",
+                "field": "sources",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "obligation",
+              "label": "确认义务",
+              "type": "relation",
+              "relation": {
+                "entity": "obligations",
+                "field": "delivery_sources",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "plan_item",
+              "label": "计划份额",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_plan_items",
+                "field": "delivery_sources",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "column_batch",
+              "label": "来源列批",
+              "type": "relation",
+              "relation": {
+                "entity": "column_batches",
+                "field": "delivery_sources",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "instruction_source",
+              "label": "承接指令来源",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_sources",
+                "field": "executions",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "executions",
+              "label": "实际执行来源",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_sources",
+                "field": "instruction_source",
+                "cardinality": "many"
+              }
+            },
+            {
+              "key": "transferred_from",
+              "label": "转移原来源",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_sources",
+                "field": "transfers",
+                "cardinality": "one"
+              }
+            },
+            {
+              "key": "transfers",
+              "label": "余量转入来源",
+              "type": "relation",
+              "relation": {
+                "entity": "delivery_sources",
+                "field": "transferred_from",
+                "cardinality": "many"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "transactions": {
+      "contract": "vibetable.plugin-transactions.v1",
+      "modelId": "pmvt_project_manager",
+      "version": 3,
+      "decimals": [
+        {
+          "entity": "price_versions",
+          "field": "minimum",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 1
+        },
+        {
+          "entity": "price_versions",
+          "field": "version_minimum",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 1
+        },
+        {
+          "entity": "price_versions",
+          "field": "version",
+          "storage": "integerUnits",
+          "scale": 0,
+          "digits": 16
+        },
+        {
+          "entity": "standard_terms",
+          "field": "base_maximum",
+          "storage": "decimalText",
+          "scale": 2,
+          "digits": 16
+        },
+        {
+          "entity": "special_stages",
+          "field": "base_maximum",
+          "storage": "decimalText",
+          "scale": 2,
+          "digits": 16
+        },
+        {
+          "entity": "standard_terms",
+          "field": "base_amount",
+          "storage": "decimalText",
+          "scale": 2,
+          "digits": 16
+        },
+        {
+          "entity": "special_stages",
+          "field": "base_amount",
+          "storage": "decimalText",
+          "scale": 2,
+          "digits": 16
+        },
+        {
+          "entity": "standard_terms",
+          "field": "total_ratio",
+          "storage": "decimalText",
+          "scale": 2,
+          "digits": 5
+        },
+        {
+          "entity": "standard_terms",
+          "field": "expected_stages",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 1
+        },
+        {
+          "entity": "standard_stages",
+          "field": "ratio",
+          "storage": "decimalText",
+          "scale": 2,
+          "digits": 5
+        },
+        {
+          "entity": "standard_stages",
+          "field": "unit_count",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 1
+        },
+        {
+          "entity": "standard_stages",
+          "field": "minimum",
+          "storage": "decimalText",
+          "scale": 2,
+          "digits": 3
+        },
+        {
+          "entity": "special_terms",
+          "field": "total_ratio",
+          "storage": "decimalText",
+          "scale": 2,
+          "digits": 5
+        },
+        {
+          "entity": "special_terms",
+          "field": "expected_stages",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 1
+        },
+        {
+          "entity": "special_stages",
+          "field": "ratio",
+          "storage": "decimalText",
+          "scale": 2,
+          "digits": 5
+        },
+        {
+          "entity": "special_stages",
+          "field": "unit_count",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 1
+        },
+        {
+          "entity": "special_stages",
+          "field": "minimum",
+          "storage": "decimalText",
+          "scale": 2,
+          "digits": 3
+        },
+        {
+          "entity": "special_stages",
+          "field": "maximum",
+          "storage": "decimalText",
+          "scale": 2,
+          "digits": 5
+        },
+        {
+          "entity": "price_versions",
+          "field": "price_coefficient",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 12
+        },
+        {
+          "entity": "quota_items",
+          "field": "unit_quantity",
+          "storage": "decimalText",
+          "scale": 3,
+          "digits": 12,
+          "sign": "nonnegative"
+        },
+        {
+          "entity": "obligation_exceptions",
+          "field": "unit_quantity",
+          "storage": "decimalText",
+          "scale": 3,
+          "digits": 12,
+          "sign": "nonnegative"
+        },
+        {
+          "entity": "obligations",
+          "field": "quantity",
+          "storage": "decimalText",
+          "scale": 3,
+          "digits": 12,
+          "sign": "nonnegative"
+        },
+        {
+          "entity": "delivery_plan_items",
+          "field": "quantity",
+          "storage": "decimalText",
+          "scale": 3,
+          "digits": 12,
+          "sign": "positive"
+        },
+        {
+          "entity": "invoice_plan_items",
+          "field": "quantity",
+          "storage": "decimalText",
+          "scale": 3,
+          "digits": 12,
+          "sign": "positive"
+        },
+        {
+          "entity": "quota_items",
+          "field": "confirmed",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 1
+        },
+        {
+          "entity": "delivery_plan_items",
+          "field": "confirmed",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 1
+        },
+        {
+          "entity": "invoice_plan_items",
+          "field": "confirmed",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 1
+        },
+        {
+          "entity": "quota_schemes",
+          "field": "expected_items",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 4
+        },
+        {
+          "entity": "delivery_plan_versions",
+          "field": "expected_items",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 4
+        },
+        {
+          "entity": "invoice_plan_versions",
+          "field": "expected_items",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 4
+        },
+        {
+          "entity": "delivery_lines",
+          "field": "quantity",
+          "storage": "decimalText",
+          "scale": 3,
+          "digits": 12,
+          "sign": "positive"
+        },
+        {
+          "entity": "delivery_sources",
+          "field": "quantity",
+          "storage": "decimalText",
+          "scale": 3,
+          "digits": 12,
+          "sign": "positive"
+        },
+        {
+          "entity": "delivery_lines",
+          "field": "net_amount",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 16,
+          "sign": "nonnegative",
+          "nullable": true
+        },
+        {
+          "entity": "delivery_lines",
+          "field": "tax_amount",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 16,
+          "sign": "nonnegative",
+          "nullable": true
+        },
+        {
+          "entity": "delivery_lines",
+          "field": "gross_amount",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 16,
+          "sign": "nonnegative",
+          "nullable": true
+        },
+        {
+          "entity": "delivery_sources",
+          "field": "net_amount",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 16,
+          "sign": "nonnegative",
+          "nullable": true
+        },
+        {
+          "entity": "delivery_sources",
+          "field": "tax_amount",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 16,
+          "sign": "nonnegative",
+          "nullable": true
+        },
+        {
+          "entity": "delivery_sources",
+          "field": "gross_amount",
+          "storage": "decimalText",
+          "scale": 0,
+          "digits": 16,
+          "sign": "nonnegative",
+          "nullable": true
+        },
+        {
+          "entity": "delivery_lines",
+          "field": "unit_price",
+          "storage": "decimalText",
+          "scale": 4,
+          "digits": 16,
+          "sign": "nonnegative",
+          "nullable": true
+        },
+        {
+          "entity": "delivery_lines",
+          "field": "tax_rate",
+          "storage": "decimalText",
+          "scale": 4,
+          "digits": 5,
+          "sign": "nonnegative",
+          "nullable": true
+        }
+      ],
+      "rules": [
+        {
+          "id": "price_scale",
+          "kind": "state",
+          "entity": "price_versions",
+          "field": "price_scale",
+          "transitions": {
+            "0": [],
+            "1": [],
+            "2": [],
+            "3": [],
+            "4": []
+          }
+        },
+        {
+          "id": "price_nonnegative",
+          "kind": "balance",
+          "entity": "price_versions",
+          "target": "price_versions",
+          "relation": "guard_target",
+          "amount": "minimum",
+          "limit": "price_coefficient"
+        },
+        {
+          "id": "version_minimum_fixed",
+          "kind": "state",
+          "entity": "price_versions",
+          "field": "version_minimum",
+          "transitions": {
+            "1": []
+          }
+        },
+        {
+          "id": "version_positive",
+          "kind": "balance",
+          "entity": "price_versions",
+          "target": "price_versions",
+          "relation": "guard_target",
+          "amount": "version_minimum",
+          "limit": "version"
+        },
+        {
+          "id": "standard_base_nonnegative",
+          "kind": "balance",
+          "entity": "standard_stages",
+          "target": "standard_terms",
+          "relation": "terms",
+          "amount": "minimum",
+          "limit": "base_amount"
+        },
+        {
+          "id": "special_base_nonnegative",
+          "kind": "balance",
+          "entity": "special_stages",
+          "target": "special_stages",
+          "relation": "guard_target",
+          "amount": "minimum",
+          "limit": "base_amount"
+        },
+        {
+          "id": "standard_terms_base_cap",
+          "kind": "state",
+          "entity": "standard_terms",
+          "field": "base_maximum",
+          "transitions": {
+            "10000000000000.00": []
+          }
+        },
+        {
+          "id": "standard_terms_base_upper",
+          "kind": "balance",
+          "entity": "standard_terms",
+          "target": "standard_terms",
+          "relation": "guard_target",
+          "amount": "base_amount",
+          "limit": "base_maximum"
+        },
+        {
+          "id": "special_stages_base_cap",
+          "kind": "state",
+          "entity": "special_stages",
+          "field": "base_maximum",
+          "transitions": {
+            "10000000000000.00": []
+          }
+        },
+        {
+          "id": "special_stages_base_upper",
+          "kind": "balance",
+          "entity": "special_stages",
+          "target": "special_stages",
+          "relation": "guard_target",
+          "amount": "base_amount",
+          "limit": "base_maximum"
+        },
+        {
+          "id": "global_customer_code_unique",
+          "kind": "unique",
+          "entity": "customer_global_codes",
+          "fields": [
+            "party",
+            "material"
+          ]
+        },
+        {
+          "id": "global_customer_party_ref",
+          "kind": "reference",
+          "entity": "customer_global_codes",
+          "field": "party",
+          "target": "parties"
+        },
+        {
+          "id": "global_customer_material_ref",
+          "kind": "reference",
+          "entity": "customer_global_codes",
+          "field": "material",
+          "target": "materials"
+        },
+        {
+          "id": "customer_code_agreement_ref",
+          "kind": "reference",
+          "entity": "customer_material_codes",
+          "field": "agreement",
+          "target": "agreements"
+        },
+        {
+          "id": "ref_addresses_party",
+          "kind": "reference",
+          "entity": "addresses",
+          "field": "party",
+          "target": "parties"
+        },
+        {
+          "id": "ref_agreements_customer",
+          "kind": "reference",
+          "entity": "agreements",
+          "field": "customer",
+          "target": "parties"
+        },
+        {
+          "id": "ref_packages_project",
+          "kind": "reference",
+          "entity": "packages",
+          "field": "project",
+          "target": "projects"
+        },
+        {
+          "id": "ref_package_materials_package",
+          "kind": "reference",
+          "entity": "package_materials",
+          "field": "package",
+          "target": "packages"
+        },
+        {
+          "id": "ref_package_materials_material",
+          "kind": "reference",
+          "entity": "package_materials",
+          "field": "material",
+          "target": "materials"
+        },
+        {
+          "id": "ref_price_versions_agreement",
+          "kind": "reference",
+          "entity": "price_versions",
+          "field": "agreement",
+          "target": "agreements"
+        },
+        {
+          "id": "ref_terms_drafts_package",
+          "kind": "reference",
+          "entity": "terms_drafts",
+          "field": "package",
+          "target": "packages"
+        },
+        {
+          "id": "ref_customer_material_codes_party",
+          "kind": "reference",
+          "entity": "customer_material_codes",
+          "field": "party",
+          "target": "parties"
+        },
+        {
+          "id": "ref_customer_material_codes_material",
+          "kind": "reference",
+          "entity": "customer_material_codes",
+          "field": "material",
+          "target": "materials"
+        },
+        {
+          "id": "draft_kind",
+          "kind": "state",
+          "entity": "terms_drafts",
+          "field": "kind",
+          "transitions": {
+            "standard": [
+              "special"
+            ],
+            "special": [
+              "standard"
+            ]
+          }
+        },
+        {
+          "id": "standard_basis_ref",
+          "kind": "reference",
+          "entity": "standard_terms",
+          "field": "basis_reference",
+          "target": "agreements"
+        },
+        {
+          "id": "standard_name",
+          "kind": "state",
+          "entity": "standard_stages",
+          "field": "name",
+          "transitions": {
+            "prepayment": [],
+            "onDelivery": [],
+            "acceptance": [],
+            "audit": [],
+            "warranty": []
+          }
+        },
+        {
+          "id": "standard_trigger",
+          "kind": "state",
+          "entity": "standard_stages",
+          "field": "trigger",
+          "transitions": {
+            "pending": [],
+            "signing": [],
+            "delivery": [],
+            "acceptance": [],
+            "audit": [],
+            "warranty_end": [],
+            "explicit": []
+          }
+        },
+        {
+          "id": "standard_package_ref",
+          "kind": "reference",
+          "entity": "standard_terms",
+          "field": "package",
+          "target": "packages"
+        },
+        {
+          "id": "special_name",
+          "kind": "state",
+          "entity": "special_stages",
+          "field": "name",
+          "transitions": {
+            "prepayment": [],
+            "onDelivery": [],
+            "acceptance": [],
+            "audit": [],
+            "warranty": []
+          }
+        },
+        {
+          "id": "special_trigger",
+          "kind": "state",
+          "entity": "special_stages",
+          "field": "trigger",
+          "transitions": {
+            "pending": [],
+            "signing": [],
+            "delivery": [],
+            "acceptance": [],
+            "audit": [],
+            "warranty_end": [],
+            "explicit": []
+          }
+        },
+        {
+          "id": "special_package_ref",
+          "kind": "reference",
+          "entity": "special_terms",
+          "field": "package",
+          "target": "packages"
+        },
+        {
+          "id": "price_frozen",
+          "kind": "state",
+          "entity": "price_versions",
+          "field": "minimum",
+          "transitions": {
+            "0": []
+          },
+          "frozenStates": [
+            "0"
+          ],
+          "fields": [
+            "price_coefficient",
+            "price_scale",
+            "currency",
+            "effective_date",
+            "agreement",
+            "version",
+            "code",
+            "guard_target",
+            "guarded_by",
+            "version_minimum"
+          ]
+        },
+        {
+          "id": "terms_total_fixed",
+          "kind": "state",
+          "entity": "standard_terms",
+          "field": "total_ratio",
+          "transitions": {
+            "100.00": []
+          }
+        },
+        {
+          "id": "terms_frozen",
+          "kind": "state",
+          "entity": "standard_terms",
+          "field": "expected_stages",
+          "transitions": {
+            "5": []
+          },
+          "frozenStates": [
+            "5"
+          ],
+          "fields": [
+            "warranty_duration_value",
+            "warranty_duration_unit",
+            "warranty_start_rule",
+            "currency",
+            "package",
+            "total_ratio",
+            "expected_stages",
+            "note",
+            "base_amount",
+            "base_kind",
+            "basis_reference",
+            "base_maximum",
+            "guard_target",
+            "guarded_by"
+          ]
+        },
+        {
+          "id": "terms_ratio_sum",
+          "kind": "conservation",
+          "entity": "standard_stages",
+          "target": "standard_terms",
+          "relation": "terms",
+          "amount": "ratio",
+          "limit": "total_ratio"
+        },
+        {
+          "id": "terms_stage_count",
+          "kind": "conservation",
+          "entity": "standard_stages",
+          "target": "standard_terms",
+          "relation": "terms",
+          "amount": "unit_count",
+          "limit": "expected_stages"
+        },
+        {
+          "id": "stage_name_unique",
+          "kind": "unique",
+          "entity": "standard_stages",
+          "fields": [
+            "terms",
+            "name"
+          ]
+        },
+        {
+          "id": "stage_min_fixed",
+          "kind": "state",
+          "entity": "standard_stages",
+          "field": "minimum",
+          "transitions": {
+            "0.00": []
+          }
+        },
+        {
+          "id": "stage_base_kind",
+          "kind": "state",
+          "entity": "standard_terms",
+          "field": "base_kind",
+          "transitions": {
+            "package_net": [],
+            "package_gross": [],
+            "explicit_basis": []
+          }
+        },
+        {
+          "id": "stage_frozen",
+          "kind": "state",
+          "entity": "standard_stages",
+          "field": "unit_count",
+          "transitions": {
+            "1": []
+          },
+          "frozenStates": [
+            "1"
+          ],
+          "fields": [
+            "terms",
+            "name",
+            "ratio",
+            "unit_count",
+            "minimum",
+            "bank_guarantee",
+            "trigger_note",
+            "trigger",
+            "due_days",
+            "guard_target",
+            "guarded_by"
+          ]
+        },
+        {
+          "id": "stage_ratio_min",
+          "kind": "balance",
+          "entity": "standard_stages",
+          "target": "standard_stages",
+          "relation": "guard_target",
+          "amount": "minimum",
+          "limit": "ratio"
+        },
+        {
+          "id": "special_basis_kind",
+          "kind": "state",
+          "entity": "special_terms",
+          "field": "basis_kind",
+          "transitions": {
+            "staged_non_full": [],
+            "per_stage_basis": []
+          }
+        },
+        {
+          "id": "special_basis_ref",
+          "kind": "reference",
+          "entity": "special_terms",
+          "field": "basis_reference",
+          "target": "agreements"
+        },
+        {
+          "id": "special_frozen",
+          "kind": "state",
+          "entity": "special_terms",
+          "field": "expected_stages",
+          "transitions": {
+            "5": []
+          },
+          "frozenStates": [
+            "5"
+          ],
+          "fields": [
+            "warranty_duration_value",
+            "warranty_duration_unit",
+            "warranty_start_rule",
+            "currency",
+            "package",
+            "total_ratio",
+            "expected_stages",
+            "basis_kind",
+            "basis_reference",
+            "note"
+          ]
+        },
+        {
+          "id": "special_ratio_sum",
+          "kind": "conservation",
+          "entity": "special_stages",
+          "target": "special_terms",
+          "relation": "terms",
+          "amount": "ratio",
+          "limit": "total_ratio"
+        },
+        {
+          "id": "special_stage_count",
+          "kind": "conservation",
+          "entity": "special_stages",
+          "target": "special_terms",
+          "relation": "terms",
+          "amount": "unit_count",
+          "limit": "expected_stages"
+        },
+        {
+          "id": "special_stage_name_unique",
+          "kind": "unique",
+          "entity": "special_stages",
+          "fields": [
+            "terms",
+            "name"
+          ]
+        },
+        {
+          "id": "special_stage_min_fixed",
+          "kind": "state",
+          "entity": "special_stages",
+          "field": "minimum",
+          "transitions": {
+            "0.00": []
+          }
+        },
+        {
+          "id": "special_stage_max_fixed",
+          "kind": "state",
+          "entity": "special_stages",
+          "field": "maximum",
+          "transitions": {
+            "100.00": []
+          }
+        },
+        {
+          "id": "special_stage_base_kind",
+          "kind": "state",
+          "entity": "special_stages",
+          "field": "base_kind",
+          "transitions": {
+            "package_net": [],
+            "package_gross": [],
+            "explicit_basis": []
+          }
+        },
+        {
+          "id": "special_stage_frozen",
+          "kind": "state",
+          "entity": "special_stages",
+          "field": "unit_count",
+          "transitions": {
+            "1": []
+          },
+          "frozenStates": [
+            "1"
+          ],
+          "fields": [
+            "terms",
+            "name",
+            "ratio",
+            "unit_count",
+            "minimum",
+            "maximum",
+            "base_kind",
+            "bank_guarantee",
+            "trigger_note",
+            "trigger",
+            "due_days",
+            "base_amount",
+            "base_maximum",
+            "guard_target",
+            "guarded_by"
+          ]
+        },
+        {
+          "id": "special_stages_min",
+          "kind": "balance",
+          "entity": "special_stages",
+          "target": "special_stages",
+          "relation": "guard_target",
+          "amount": "minimum",
+          "limit": "ratio"
+        },
+        {
+          "id": "special_stages_max",
+          "kind": "balance",
+          "entity": "special_stages",
+          "target": "special_stages",
+          "relation": "guard_target",
+          "amount": "ratio",
+          "limit": "maximum"
+        },
+        {
+          "id": "binding_package_unique",
+          "kind": "unique",
+          "entity": "package_agreement_bindings",
+          "fields": [
+            "package"
+          ]
+        },
+        {
+          "id": "binding_package_ref",
+          "kind": "reference",
+          "entity": "package_agreement_bindings",
+          "field": "package",
+          "target": "packages"
+        },
+        {
+          "id": "binding_agreement_ref",
+          "kind": "reference",
+          "entity": "package_agreement_bindings",
+          "field": "agreement",
+          "target": "agreements"
+        },
+        {
+          "id": "binding_frozen",
+          "kind": "state",
+          "entity": "package_agreement_bindings",
+          "field": "state",
+          "transitions": {
+            "bound": []
+          },
+          "frozenStates": [
+            "bound"
+          ],
+          "fields": [
+            "package",
+            "agreement",
+            "bound_date"
+          ]
+        },
+        {
+          "id": "party_code_unique",
+          "kind": "unique",
+          "entity": "parties",
+          "fields": [
+            "code"
+          ]
+        },
+        {
+          "id": "material_code_unique",
+          "kind": "unique",
+          "entity": "materials",
+          "fields": [
+            "code"
+          ]
+        },
+        {
+          "id": "customer_code_unique",
+          "kind": "unique",
+          "entity": "customer_material_codes",
+          "fields": [
+            "party",
+            "agreement",
+            "material"
+          ]
+        },
+        {
+          "id": "project_code_unique",
+          "kind": "unique",
+          "entity": "projects",
+          "fields": [
+            "code"
+          ]
+        },
+        {
+          "id": "agreement_code_unique",
+          "kind": "unique",
+          "entity": "agreements",
+          "fields": [
+            "code"
+          ]
+        },
+        {
+          "id": "package_code_unique",
+          "kind": "unique",
+          "entity": "packages",
+          "fields": [
+            "code"
+          ]
+        },
+        {
+          "id": "price_version_unique",
+          "kind": "unique",
+          "entity": "price_versions",
+          "fields": [
+            "agreement",
+            "version"
+          ]
+        },
+        {
+          "id": "quota_scheme_unique",
+          "kind": "unique",
+          "entity": "quota_schemes",
+          "fields": [
+            "code",
+            "version"
+          ]
+        },
+        {
+          "id": "quota_scheme_status",
+          "kind": "state",
+          "entity": "quota_schemes",
+          "field": "status",
+          "transitions": {
+            "published": []
+          },
+          "frozenStates": [
+            "published"
+          ],
+          "fields": [
+            "code",
+            "version",
+            "expected_items"
+          ]
+        },
+        {
+          "id": "quota_item_unique",
+          "kind": "unique",
+          "entity": "quota_items",
+          "fields": [
+            "scheme",
+            "material"
+          ]
+        },
+        {
+          "id": "quota_item_confirmed",
+          "kind": "state",
+          "entity": "quota_items",
+          "field": "confirmed",
+          "transitions": {
+            "1": []
+          },
+          "frozenStates": [
+            "1"
+          ],
+          "fields": [
+            "scheme",
+            "material",
+            "unit_quantity"
+          ]
+        },
+        {
+          "id": "quota_item_count",
+          "kind": "conservation",
+          "entity": "quota_items",
+          "target": "quota_schemes",
+          "relation": "scheme",
+          "amount": "confirmed",
+          "limit": "expected_items"
+        },
+        {
+          "id": "ref_column_batches_package",
+          "kind": "reference",
+          "entity": "column_batches",
+          "field": "package",
+          "target": "packages"
+        },
+        {
+          "id": "column_batch_unique",
+          "kind": "unique",
+          "entity": "column_batches",
+          "fields": [
+            "package",
+            "label"
+          ]
+        },
+        {
+          "id": "ref_batch_quota_uses_scheme",
+          "kind": "reference",
+          "entity": "batch_quota_uses",
+          "field": "quota_scheme",
+          "target": "quota_schemes"
+        },
+        {
+          "id": "batch_quota_use_unique",
+          "kind": "unique",
+          "entity": "batch_quota_uses",
+          "fields": [
+            "batch",
+            "seq"
+          ]
+        },
+        {
+          "id": "batch_quota_use_confirmed",
+          "kind": "state",
+          "entity": "batch_quota_uses",
+          "field": "confirmed",
+          "transitions": {
+            "1": []
+          },
+          "frozenStates": [
+            "1"
+          ],
+          "fields": [
+            "batch",
+            "quota_scheme",
+            "seq"
+          ]
+        },
+        {
+          "id": "ref_obligations_package",
+          "kind": "reference",
+          "entity": "obligations",
+          "field": "package",
+          "target": "packages"
+        },
+        {
+          "id": "ref_obligations_material",
+          "kind": "reference",
+          "entity": "obligations",
+          "field": "material",
+          "target": "materials"
+        },
+        {
+          "id": "obligation_source_unique",
+          "kind": "unique",
+          "entity": "obligations",
+          "fields": [
+            "source_key"
+          ]
+        },
+        {
+          "id": "obligation_confirmed",
+          "kind": "state",
+          "entity": "obligations",
+          "field": "confirmed",
+          "transitions": {
+            "1": []
+          },
+          "frozenStates": [
+            "1"
+          ],
+          "fields": [
+            "package",
+            "material",
+            "unit",
+            "quantity",
+            "unpriced_currency",
+            "price_version",
+            "draft_source",
+            "source_key",
+            "basis_note"
+          ]
+        },
+        {
+          "id": "st_obligation_price_agreement",
+          "kind": "sameTarget",
+          "entity": "obligations",
+          "whenPresent": "price_version",
+          "left": [
+            {
+              "field": "price_version",
+              "target": "price_versions"
+            },
+            {
+              "field": "agreement",
+              "target": "agreements"
+            }
+          ],
+          "right": [
+            {
+              "field": "package",
+              "target": "packages"
+            },
+            {
+              "field": "agreement_binding",
+              "target": "package_agreement_bindings"
+            },
+            {
+              "field": "agreement",
+              "target": "agreements"
+            }
+          ]
+        },
+        {
+          "id": "st_obligation_draft_package",
+          "kind": "sameTarget",
+          "entity": "obligations",
+          "whenPresent": "draft_source",
+          "left": [
+            {
+              "field": "draft_source",
+              "target": "package_materials"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ],
+          "right": [
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ]
+        },
+        {
+          "id": "st_obligation_draft_material",
+          "kind": "sameTarget",
+          "entity": "obligations",
+          "whenPresent": "draft_source",
+          "left": [
+            {
+              "field": "draft_source",
+              "target": "package_materials"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ],
+          "right": [
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ]
+        },
+        {
+          "id": "obligation_exception_confirmed",
+          "kind": "state",
+          "entity": "obligation_exceptions",
+          "field": "confirmed",
+          "transitions": {
+            "1": []
+          },
+          "frozenStates": [
+            "1"
+          ],
+          "fields": [
+            "package",
+            "material",
+            "column_batch",
+            "obligation",
+            "unit_quantity",
+            "reason"
+          ]
+        },
+        {
+          "id": "st_exception_column_batch",
+          "kind": "sameTarget",
+          "entity": "obligation_exceptions",
+          "left": [
+            {
+              "field": "column_batch",
+              "target": "column_batches"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ],
+          "right": [
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ]
+        },
+        {
+          "id": "st_exception_obligation_package",
+          "kind": "sameTarget",
+          "entity": "obligation_exceptions",
+          "whenPresent": "obligation",
+          "left": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ],
+          "right": [
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ]
+        },
+        {
+          "id": "st_exception_obligation_material",
+          "kind": "sameTarget",
+          "entity": "obligation_exceptions",
+          "whenPresent": "obligation",
+          "left": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ],
+          "right": [
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ]
+        },
+        {
+          "id": "delivery_series_unique",
+          "kind": "unique",
+          "entity": "delivery_series",
+          "fields": [
+            "package",
+            "code"
+          ]
+        },
+        {
+          "id": "st_delivery_series_current",
+          "kind": "sameTarget",
+          "entity": "delivery_series",
+          "left": [
+            {
+              "field": "current_version",
+              "target": "delivery_plan_versions"
+            },
+            {
+              "field": "series",
+              "target": "delivery_series"
+            }
+          ],
+          "right": []
+        },
+        {
+          "id": "delivery_plan_version_unique",
+          "kind": "unique",
+          "entity": "delivery_plan_versions",
+          "fields": [
+            "series",
+            "version"
+          ]
+        },
+        {
+          "id": "delivery_plan_confirmed",
+          "kind": "state",
+          "entity": "delivery_plan_versions",
+          "field": "confirmed",
+          "transitions": {
+            "1": []
+          },
+          "frozenStates": [
+            "1"
+          ],
+          "fields": [
+            "series",
+            "version",
+            "expected_items"
+          ]
+        },
+        {
+          "id": "delivery_plan_item_confirmed",
+          "kind": "state",
+          "entity": "delivery_plan_items",
+          "field": "confirmed",
+          "transitions": {
+            "1": []
+          },
+          "frozenStates": [
+            "1"
+          ],
+          "fields": [
+            "plan_version",
+            "logical_item",
+            "share",
+            "obligation",
+            "quantity",
+            "plan_date"
+          ]
+        },
+        {
+          "id": "delivery_plan_item_count",
+          "kind": "conservation",
+          "entity": "delivery_plan_items",
+          "target": "delivery_plan_versions",
+          "relation": "plan_version",
+          "amount": "confirmed",
+          "limit": "expected_items"
+        },
+        {
+          "id": "delivery_plan_item_share_unique",
+          "kind": "unique",
+          "entity": "delivery_plan_items",
+          "fields": [
+            "plan_version",
+            "logical_item",
+            "share"
+          ]
+        },
+        {
+          "id": "st_delivery_plan_item_logical_series",
+          "kind": "sameTarget",
+          "entity": "delivery_plan_items",
+          "left": [
+            {
+              "field": "logical_item",
+              "target": "delivery_plan_logical_items"
+            },
+            {
+              "field": "series",
+              "target": "delivery_series"
+            }
+          ],
+          "right": [
+            {
+              "field": "plan_version",
+              "target": "delivery_plan_versions"
+            },
+            {
+              "field": "series",
+              "target": "delivery_series"
+            }
+          ]
+        },
+        {
+          "id": "st_delivery_item_obligation",
+          "kind": "sameTarget",
+          "entity": "delivery_plan_items",
+          "left": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ],
+          "right": [
+            {
+              "field": "logical_item",
+              "target": "delivery_plan_logical_items"
+            },
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ]
+        },
+        {
+          "id": "st_delivery_source_column_batch",
+          "kind": "sameTarget",
+          "entity": "delivery_plan_logical_items",
+          "whenPresent": "column_batch",
+          "left": [
+            {
+              "field": "column_batch",
+              "target": "column_batches"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ]
+        },
+        {
+          "id": "st_delivery_source_quota_use",
+          "kind": "sameTarget",
+          "entity": "delivery_plan_logical_items",
+          "whenPresent": "quota_use",
+          "left": [
+            {
+              "field": "quota_use",
+              "target": "batch_quota_uses"
+            },
+            {
+              "field": "batch",
+              "target": "column_batches"
+            }
+          ],
+          "right": [
+            {
+              "field": "column_batch",
+              "target": "column_batches"
+            }
+          ]
+        },
+        {
+          "id": "delivery_active_quota",
+          "kind": "balance",
+          "entity": "delivery_plan_items",
+          "target": "obligations",
+          "relation": "obligation",
+          "amount": "quantity",
+          "limit": "quantity",
+          "currentWhen": {
+            "left": [
+              {
+                "field": "plan_version",
+                "target": "delivery_plan_versions"
+              }
+            ],
+            "right": [
+              {
+                "field": "plan_version",
+                "target": "delivery_plan_versions"
+              },
+              {
+                "field": "series",
+                "target": "delivery_series"
+              },
+              {
+                "field": "current_version",
+                "target": "delivery_plan_versions"
+              }
+            ]
+          }
+        },
+        {
+          "id": "invoice_series_unique",
+          "kind": "unique",
+          "entity": "invoice_series",
+          "fields": [
+            "package",
+            "code"
+          ]
+        },
+        {
+          "id": "st_invoice_series_current",
+          "kind": "sameTarget",
+          "entity": "invoice_series",
+          "left": [
+            {
+              "field": "current_version",
+              "target": "invoice_plan_versions"
+            },
+            {
+              "field": "series",
+              "target": "invoice_series"
+            }
+          ],
+          "right": []
+        },
+        {
+          "id": "invoice_plan_version_unique",
+          "kind": "unique",
+          "entity": "invoice_plan_versions",
+          "fields": [
+            "series",
+            "version"
+          ]
+        },
+        {
+          "id": "invoice_plan_confirmed",
+          "kind": "state",
+          "entity": "invoice_plan_versions",
+          "field": "confirmed",
+          "transitions": {
+            "1": []
+          },
+          "frozenStates": [
+            "1"
+          ],
+          "fields": [
+            "series",
+            "version",
+            "expected_items"
+          ]
+        },
+        {
+          "id": "invoice_plan_item_confirmed",
+          "kind": "state",
+          "entity": "invoice_plan_items",
+          "field": "confirmed",
+          "transitions": {
+            "1": []
+          },
+          "frozenStates": [
+            "1"
+          ],
+          "fields": [
+            "plan_version",
+            "logical_item",
+            "share",
+            "obligation",
+            "quantity",
+            "plan_date"
+          ]
+        },
+        {
+          "id": "invoice_plan_item_count",
+          "kind": "conservation",
+          "entity": "invoice_plan_items",
+          "target": "invoice_plan_versions",
+          "relation": "plan_version",
+          "amount": "confirmed",
+          "limit": "expected_items"
+        },
+        {
+          "id": "invoice_plan_item_share_unique",
+          "kind": "unique",
+          "entity": "invoice_plan_items",
+          "fields": [
+            "plan_version",
+            "logical_item",
+            "share"
+          ]
+        },
+        {
+          "id": "st_invoice_plan_item_logical_series",
+          "kind": "sameTarget",
+          "entity": "invoice_plan_items",
+          "left": [
+            {
+              "field": "logical_item",
+              "target": "invoice_plan_logical_items"
+            },
+            {
+              "field": "series",
+              "target": "invoice_series"
+            }
+          ],
+          "right": [
+            {
+              "field": "plan_version",
+              "target": "invoice_plan_versions"
+            },
+            {
+              "field": "series",
+              "target": "invoice_series"
+            }
+          ]
+        },
+        {
+          "id": "st_invoice_item_obligation",
+          "kind": "sameTarget",
+          "entity": "invoice_plan_items",
+          "left": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ],
+          "right": [
+            {
+              "field": "logical_item",
+              "target": "invoice_plan_logical_items"
+            },
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ]
+        },
+        {
+          "id": "st_invoice_source_column_batch",
+          "kind": "sameTarget",
+          "entity": "invoice_plan_logical_items",
+          "whenPresent": "column_batch",
+          "left": [
+            {
+              "field": "column_batch",
+              "target": "column_batches"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ]
+        },
+        {
+          "id": "st_invoice_source_quota_use",
+          "kind": "sameTarget",
+          "entity": "invoice_plan_logical_items",
+          "whenPresent": "quota_use",
+          "left": [
+            {
+              "field": "quota_use",
+              "target": "batch_quota_uses"
+            },
+            {
+              "field": "batch",
+              "target": "column_batches"
+            }
+          ],
+          "right": [
+            {
+              "field": "column_batch",
+              "target": "column_batches"
+            }
+          ]
+        },
+        {
+          "id": "invoice_active_quota",
+          "kind": "balance",
+          "entity": "invoice_plan_items",
+          "target": "obligations",
+          "relation": "obligation",
+          "amount": "quantity",
+          "limit": "quantity",
+          "currentWhen": {
+            "left": [
+              {
+                "field": "plan_version",
+                "target": "invoice_plan_versions"
+              }
+            ],
+            "right": [
+              {
+                "field": "plan_version",
+                "target": "invoice_plan_versions"
+              },
+              {
+                "field": "series",
+                "target": "invoice_series"
+              },
+              {
+                "field": "current_version",
+                "target": "invoice_plan_versions"
+              }
+            ]
+          }
+        },
+        {
+          "id": "delivery_source_frozen",
+          "kind": "state",
+          "entity": "delivery_plan_logical_items",
+          "field": "confirmed",
+          "transitions": {
+            "1": []
+          },
+          "frozenStates": [
+            "1"
+          ],
+          "fields": [
+            "series",
+            "obligation",
+            "column_batch",
+            "quota_use",
+            "note",
+            "exception",
+            "quota_item"
+          ]
+        },
+        {
+          "id": "st_delivery_source_package",
+          "kind": "sameTarget",
+          "entity": "delivery_plan_logical_items",
+          "left": [
+            {
+              "field": "series",
+              "target": "delivery_series"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ]
+        },
+        {
+          "id": "invoice_source_frozen",
+          "kind": "state",
+          "entity": "invoice_plan_logical_items",
+          "field": "confirmed",
+          "transitions": {
+            "1": []
+          },
+          "frozenStates": [
+            "1"
+          ],
+          "fields": [
+            "series",
+            "obligation",
+            "column_batch",
+            "quota_use",
+            "note",
+            "exception",
+            "quota_item"
+          ]
+        },
+        {
+          "id": "st_invoice_source_package",
+          "kind": "sameTarget",
+          "entity": "invoice_plan_logical_items",
+          "left": [
+            {
+              "field": "series",
+              "target": "invoice_series"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ]
+        },
+        {
+          "id": "exception_batch_material_unique",
+          "kind": "unique",
+          "entity": "obligation_exceptions",
+          "fields": [
+            "column_batch",
+            "material"
+          ]
+        },
+        {
+          "id": "st_delivery_exception_batch",
+          "kind": "sameTarget",
+          "entity": "delivery_plan_logical_items",
+          "whenPresent": "exception",
+          "left": [
+            {
+              "field": "exception",
+              "target": "obligation_exceptions"
+            },
+            {
+              "field": "column_batch",
+              "target": "column_batches"
+            }
+          ],
+          "right": [
+            {
+              "field": "column_batch",
+              "target": "column_batches"
+            }
+          ]
+        },
+        {
+          "id": "st_delivery_exception_material",
+          "kind": "sameTarget",
+          "entity": "delivery_plan_logical_items",
+          "whenPresent": "exception",
+          "left": [
+            {
+              "field": "exception",
+              "target": "obligation_exceptions"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ]
+        },
+        {
+          "id": "st_invoice_exception_batch",
+          "kind": "sameTarget",
+          "entity": "invoice_plan_logical_items",
+          "whenPresent": "exception",
+          "left": [
+            {
+              "field": "exception",
+              "target": "obligation_exceptions"
+            },
+            {
+              "field": "column_batch",
+              "target": "column_batches"
+            }
+          ],
+          "right": [
+            {
+              "field": "column_batch",
+              "target": "column_batches"
+            }
+          ]
+        },
+        {
+          "id": "st_invoice_exception_material",
+          "kind": "sameTarget",
+          "entity": "invoice_plan_logical_items",
+          "whenPresent": "exception",
+          "left": [
+            {
+              "field": "exception",
+              "target": "obligation_exceptions"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ]
+        },
+        {
+          "id": "st_delivery_exception_obligation",
+          "kind": "sameTarget",
+          "entity": "delivery_plan_logical_items",
+          "whenPresent": "exception",
+          "skipEmptyLeftEnd": true,
+          "left": [
+            {
+              "field": "exception",
+              "target": "obligation_exceptions"
+            },
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ]
+        },
+        {
+          "id": "delivery_source_choice",
+          "kind": "atMostOne",
+          "entity": "delivery_plan_logical_items",
+          "fields": [
+            "quota_use",
+            "exception"
+          ]
+        },
+        {
+          "id": "st_invoice_exception_obligation",
+          "kind": "sameTarget",
+          "entity": "invoice_plan_logical_items",
+          "whenPresent": "exception",
+          "skipEmptyLeftEnd": true,
+          "left": [
+            {
+              "field": "exception",
+              "target": "obligation_exceptions"
+            },
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ]
+        },
+        {
+          "id": "invoice_source_choice",
+          "kind": "atMostOne",
+          "entity": "invoice_plan_logical_items",
+          "fields": [
+            "quota_use",
+            "exception"
+          ]
+        },
+        {
+          "id": "st_delivery_use_item_scheme",
+          "kind": "sameTarget",
+          "entity": "delivery_plan_logical_items",
+          "whenPresent": "quota_use",
+          "left": [
+            {
+              "field": "quota_use",
+              "target": "batch_quota_uses"
+            },
+            {
+              "field": "quota_scheme",
+              "target": "quota_schemes"
+            }
+          ],
+          "right": [
+            {
+              "field": "quota_item",
+              "target": "quota_items"
+            },
+            {
+              "field": "scheme",
+              "target": "quota_schemes"
+            }
+          ]
+        },
+        {
+          "id": "st_delivery_item_use_scheme",
+          "kind": "sameTarget",
+          "entity": "delivery_plan_logical_items",
+          "whenPresent": "quota_item",
+          "left": [
+            {
+              "field": "quota_item",
+              "target": "quota_items"
+            },
+            {
+              "field": "scheme",
+              "target": "quota_schemes"
+            }
+          ],
+          "right": [
+            {
+              "field": "quota_use",
+              "target": "batch_quota_uses"
+            },
+            {
+              "field": "quota_scheme",
+              "target": "quota_schemes"
+            }
+          ]
+        },
+        {
+          "id": "st_delivery_item_material",
+          "kind": "sameTarget",
+          "entity": "delivery_plan_logical_items",
+          "whenPresent": "quota_item",
+          "left": [
+            {
+              "field": "quota_item",
+              "target": "quota_items"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ]
+        },
+        {
+          "id": "st_invoice_use_item_scheme",
+          "kind": "sameTarget",
+          "entity": "invoice_plan_logical_items",
+          "whenPresent": "quota_use",
+          "left": [
+            {
+              "field": "quota_use",
+              "target": "batch_quota_uses"
+            },
+            {
+              "field": "quota_scheme",
+              "target": "quota_schemes"
+            }
+          ],
+          "right": [
+            {
+              "field": "quota_item",
+              "target": "quota_items"
+            },
+            {
+              "field": "scheme",
+              "target": "quota_schemes"
+            }
+          ]
+        },
+        {
+          "id": "st_invoice_item_use_scheme",
+          "kind": "sameTarget",
+          "entity": "invoice_plan_logical_items",
+          "whenPresent": "quota_item",
+          "left": [
+            {
+              "field": "quota_item",
+              "target": "quota_items"
+            },
+            {
+              "field": "scheme",
+              "target": "quota_schemes"
+            }
+          ],
+          "right": [
+            {
+              "field": "quota_use",
+              "target": "batch_quota_uses"
+            },
+            {
+              "field": "quota_scheme",
+              "target": "quota_schemes"
+            }
+          ]
+        },
+        {
+          "id": "st_invoice_item_material",
+          "kind": "sameTarget",
+          "entity": "invoice_plan_logical_items",
+          "whenPresent": "quota_item",
+          "left": [
+            {
+              "field": "quota_item",
+              "target": "quota_items"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ]
+        },
+        {
+          "id": "delivery_document_number",
+          "kind": "unique",
+          "entity": "delivery_documents",
+          "fields": [
+            "document_no"
+          ]
+        },
+        {
+          "id": "delivery_phase",
+          "kind": "state",
+          "entity": "delivery_documents",
+          "field": "phase",
+          "transitions": {
+            "instruction_draft": [
+              "instruction_open"
+            ],
+            "instruction_open": [
+              "instruction_closed",
+              "instruction_transferred"
+            ],
+            "instruction_closed": [],
+            "instruction_transferred": [],
+            "delivery_draft": [
+              "delivery_confirmed"
+            ],
+            "delivery_confirmed": []
+          },
+          "frozenStates": [
+            "instruction_open",
+            "instruction_closed",
+            "instruction_transferred",
+            "delivery_confirmed"
+          ],
+          "fields": [
+            "document_no",
+            "date",
+            "agreement",
+            "note"
+          ]
+        },
+        {
+          "id": "delivery_terminal",
+          "kind": "state",
+          "entity": "delivery_documents",
+          "field": "phase",
+          "transitions": {
+            "instruction_draft": [
+              "instruction_open"
+            ],
+            "instruction_open": [
+              "instruction_closed",
+              "instruction_transferred"
+            ],
+            "instruction_closed": [],
+            "instruction_transferred": [],
+            "delivery_draft": [
+              "delivery_confirmed"
+            ],
+            "delivery_confirmed": []
+          },
+          "frozenStates": [
+            "instruction_closed",
+            "instruction_transferred",
+            "delivery_confirmed"
+          ],
+          "fields": [
+            "closed_date",
+            "closed_reason",
+            "transferred_to",
+            "source_revision"
+          ]
+        },
+        {
+          "id": "delivery_lines_parent_frozen",
+          "kind": "parentFreeze",
+          "entity": "delivery_lines",
+          "parentPath": [
+            {
+              "field": "document",
+              "target": "delivery_documents"
+            }
+          ],
+          "parentStateField": "phase",
+          "frozenStates": [
+            "instruction_open",
+            "instruction_closed",
+            "instruction_transferred",
+            "delivery_confirmed"
+          ],
+          "fields": [
+            "order",
+            "unit",
+            "purpose",
+            "quantity",
+            "price_note",
+            "unit_price",
+            "currency",
+            "tax_basis",
+            "tax_rate",
+            "net_amount",
+            "tax_amount",
+            "gross_amount",
+            "document",
+            "package",
+            "project",
+            "material",
+            "price_version",
+            "original_line"
+          ]
+        },
+        {
+          "id": "delivery_sources_parent_frozen",
+          "kind": "parentFreeze",
+          "entity": "delivery_sources",
+          "parentPath": [
+            {
+              "field": "owner_line",
+              "target": "delivery_lines"
+            },
+            {
+              "field": "document",
+              "target": "delivery_documents"
+            }
+          ],
+          "parentStateField": "phase",
+          "frozenStates": [
+            "instruction_open",
+            "instruction_closed",
+            "instruction_transferred",
+            "delivery_confirmed"
+          ],
+          "fields": [
+            "order",
+            "quantity",
+            "net_amount",
+            "tax_amount",
+            "gross_amount",
+            "owner_line",
+            "obligation",
+            "plan_item",
+            "column_batch",
+            "instruction_source",
+            "transferred_from"
+          ]
+        },
+        {
+          "id": "delivery_lines_document_ref",
+          "kind": "reference",
+          "entity": "delivery_lines",
+          "field": "document",
+          "target": "delivery_documents"
+        },
+        {
+          "id": "delivery_lines_project_ref",
+          "kind": "reference",
+          "entity": "delivery_lines",
+          "field": "project",
+          "target": "projects"
+        },
+        {
+          "id": "delivery_lines_material_ref",
+          "kind": "reference",
+          "entity": "delivery_lines",
+          "field": "material",
+          "target": "materials"
+        },
+        {
+          "id": "delivery_sources_owner_line_ref",
+          "kind": "reference",
+          "entity": "delivery_sources",
+          "field": "owner_line",
+          "target": "delivery_lines"
+        },
+        {
+          "id": "delivery_sources_obligation_ref",
+          "kind": "reference",
+          "entity": "delivery_sources",
+          "field": "obligation",
+          "target": "obligations"
+        },
+        {
+          "id": "delivery_line_order",
+          "kind": "unique",
+          "entity": "delivery_lines",
+          "fields": [
+            "document",
+            "order"
+          ]
+        },
+        {
+          "id": "delivery_source_order",
+          "kind": "unique",
+          "entity": "delivery_sources",
+          "fields": [
+            "owner_line",
+            "order"
+          ]
+        },
+        {
+          "id": "delivery_line_purpose",
+          "kind": "state",
+          "entity": "delivery_lines",
+          "field": "purpose",
+          "transitions": {
+            "normal": [
+              "gift",
+              "afterSales",
+              "repairRecycle",
+              "salesReturn"
+            ],
+            "gift": [
+              "normal",
+              "afterSales",
+              "repairRecycle",
+              "salesReturn"
+            ],
+            "afterSales": [
+              "normal",
+              "gift",
+              "repairRecycle",
+              "salesReturn"
+            ],
+            "repairRecycle": [
+              "normal",
+              "gift",
+              "afterSales",
+              "salesReturn"
+            ],
+            "salesReturn": [
+              "normal",
+              "gift",
+              "afterSales",
+              "repairRecycle"
+            ]
+          }
+        },
+        {
+          "id": "delivery_line_tax_basis",
+          "kind": "state",
+          "entity": "delivery_lines",
+          "field": "tax_basis",
+          "transitions": {
+            "exclusive": [
+              "inclusive"
+            ],
+            "inclusive": [
+              "exclusive"
+            ]
+          }
+        },
+        {
+          "id": "delivery_source_material",
+          "kind": "sameTarget",
+          "entity": "delivery_sources",
+          "left": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ],
+          "right": [
+            {
+              "field": "owner_line",
+              "target": "delivery_lines"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ]
+        },
+        {
+          "id": "delivery_source_package",
+          "kind": "sameTarget",
+          "entity": "delivery_sources",
+          "left": [
+            {
+              "field": "owner_line",
+              "target": "delivery_lines"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ],
+          "skipEmptyLeftEnd": true
+        },
+        {
+          "id": "delivery_source_plan_scope",
+          "kind": "sameTarget",
+          "entity": "delivery_sources",
+          "left": [
+            {
+              "field": "plan_item",
+              "target": "delivery_plan_items"
+            },
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ],
+          "whenPresent": "plan_item"
+        },
+        {
+          "id": "delivery_source_batch_package",
+          "kind": "sameTarget",
+          "entity": "delivery_sources",
+          "left": [
+            {
+              "field": "column_batch",
+              "target": "column_batches"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            },
+            {
+              "field": "package",
+              "target": "packages"
+            }
+          ],
+          "whenPresent": "column_batch"
+        },
+        {
+          "id": "delivery_instruction_scope",
+          "kind": "sameTarget",
+          "entity": "delivery_sources",
+          "left": [
+            {
+              "field": "instruction_source",
+              "target": "delivery_sources"
+            },
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ],
+          "whenPresent": "instruction_source"
+        },
+        {
+          "id": "delivery_instruction_material",
+          "kind": "sameTarget",
+          "entity": "delivery_sources",
+          "left": [
+            {
+              "field": "instruction_source",
+              "target": "delivery_sources"
+            },
+            {
+              "field": "owner_line",
+              "target": "delivery_lines"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ],
+          "right": [
+            {
+              "field": "owner_line",
+              "target": "delivery_lines"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ],
+          "whenPresent": "instruction_source"
+        },
+        {
+          "id": "delivery_transfer_scope",
+          "kind": "sameTarget",
+          "entity": "delivery_sources",
+          "left": [
+            {
+              "field": "transferred_from",
+              "target": "delivery_sources"
+            },
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ],
+          "right": [
+            {
+              "field": "obligation",
+              "target": "obligations"
+            }
+          ],
+          "whenPresent": "transferred_from"
+        },
+        {
+          "id": "delivery_transfer_material",
+          "kind": "sameTarget",
+          "entity": "delivery_sources",
+          "left": [
+            {
+              "field": "transferred_from",
+              "target": "delivery_sources"
+            },
+            {
+              "field": "owner_line",
+              "target": "delivery_lines"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ],
+          "right": [
+            {
+              "field": "owner_line",
+              "target": "delivery_lines"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ],
+          "whenPresent": "transferred_from"
+        },
+        {
+          "id": "delivery_return_material",
+          "kind": "sameTarget",
+          "entity": "delivery_lines",
+          "left": [
+            {
+              "field": "original_line",
+              "target": "delivery_lines"
+            },
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ],
+          "right": [
+            {
+              "field": "material",
+              "target": "materials"
+            }
+          ],
+          "whenPresent": "original_line"
+        },
+        {
+          "id": "delivery_return_project",
+          "kind": "sameTarget",
+          "entity": "delivery_lines",
+          "left": [
+            {
+              "field": "original_line",
+              "target": "delivery_lines"
+            },
+            {
+              "field": "project",
+              "target": "projects"
+            }
+          ],
+          "right": [
+            {
+              "field": "project",
+              "target": "projects"
+            }
+          ],
+          "whenPresent": "original_line"
+        },
+        {
+          "id": "delivery_reservation_capacity",
+          "kind": "reservationBalance",
+          "entity": "delivery_sources",
+          "reservation": {
+            "obligation": {
+              "entity": "obligations",
+              "quantity": "quantity"
+            },
+            "scope": "obligation",
+            "quantity": "quantity",
+            "purpose": {
+              "path": [
+                {
+                  "field": "owner_line",
+                  "target": "delivery_lines"
+                }
+              ],
+              "field": "purpose"
+            },
+            "normalPurpose": "normal",
+            "phase": {
+              "path": [
+                {
+                  "field": "owner_line",
+                  "target": "delivery_lines"
+                },
+                {
+                  "field": "document",
+                  "target": "delivery_documents"
+                }
+              ],
+              "field": "phase",
+              "instructionDraft": "instruction_draft",
+              "instructionOpen": "instruction_open",
+              "instructionClosed": "instruction_closed",
+              "instructionTransferred": "instruction_transferred",
+              "deliveryDraft": "delivery_draft",
+              "deliveryConfirmed": "delivery_confirmed"
+            },
+            "instructionSource": "instruction_source",
+            "transferredFrom": "transferred_from",
+            "planItem": "plan_item",
+            "plans": {
+              "entity": "delivery_plan_items",
+              "quantity": "quantity",
+              "scope": "obligation",
+              "logicalItem": {
+                "field": "logical_item",
+                "target": "delivery_plan_logical_items"
+              },
+              "share": "share",
+              "currentWhen": {
+                "left": [
+                  {
+                    "field": "plan_version",
+                    "target": "delivery_plan_versions"
+                  }
+                ],
+                "right": [
+                  {
+                    "field": "plan_version",
+                    "target": "delivery_plan_versions"
+                  },
+                  {
+                    "field": "series",
+                    "target": "delivery_series"
+                  },
+                  {
+                    "field": "current_version",
+                    "target": "delivery_plan_versions"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": "delivery_source_quantity_limit",
+          "kind": "balance",
+          "entity": "delivery_sources",
+          "target": "delivery_lines",
+          "relation": "owner_line",
+          "amount": "quantity",
+          "limit": "quantity"
+        },
+        {
+          "id": "delivery_return_capacity",
+          "kind": "reversalBalance",
+          "entity": "delivery_lines",
+          "reversal": {
+            "original": "original_line",
+            "quantity": "quantity",
+            "purpose": "purpose",
+            "reversalPurpose": "salesReturn",
+            "originalPurpose": "normal",
+            "ownerPath": [
+              {
+                "field": "document",
+                "target": "delivery_documents"
+              }
+            ],
+            "ownerStateField": "phase",
+            "requiredStates": [
+              "instruction_open",
+              "instruction_closed",
+              "instruction_transferred",
+              "delivery_confirmed"
+            ],
+            "confirmedState": "delivery_confirmed",
+            "sameFields": [
+              "material",
+              "project",
+              "package",
+              "unit",
+              "currency"
+            ],
+            "sameOwnerFields": [
+              "agreement"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "actions": [
+    {
+      "actionId": "open-project-manager",
+      "displayName": {
+        "zh-CN": "打开项目履约管理"
+      },
+      "description": {
+        "zh-CN": "在授权工作区建档与维护包件条款，写入经原子事务和原生确认。"
+      },
+      "mode": "local",
+      "risk": "write",
+      "invocation": "manual",
+      "placements": [],
+      "presentation": "application",
+      "entry": "ui/index.html"
+    }
+  ],
+  "ui": {
+    "customViews": []
+  }
+}

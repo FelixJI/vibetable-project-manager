@@ -1,0 +1,26 @@
+{
+  "code": "T01",
+  "title": "开票通知单",
+  "columns": [
+    { "key": "material", "label": "物料", "type": "text" },
+    { "key": "customerMaterialCode", "label": "规格型号（客户物料编码）", "type": "text" },
+    { "key": "unit", "label": "单位", "type": "text" },
+    { "key": "quantity", "label": "数量", "type": "decimal" },
+    { "key": "unitPrice", "label": "单价", "type": "decimal" },
+    { "key": "amount", "label": "金额", "type": "minorAmount" },
+    { "key": "note", "label": "附注", "type": "text" }
+  ],
+  "syntheticRows": [
+    { "lineId": "ln_t01_1", "materialId": "mat_a", "customerMaterialCode": "CUST-A-01", "unit": "件", "quantity": "10", "unitPrice": "10.2215", "taxBasis": "exclusive", "taxRate": "0", "currency": "CNY", "expectedGrossMinor": "10222" },
+    { "lineId": "ln_t01_2", "materialId": "mat_a", "customerMaterialCode": "CUST-A-01", "unit": "件", "quantity": "2", "unitPrice": "10.2215", "taxBasis": "exclusive", "taxRate": "0", "currency": "CNY", "expectedGrossMinor": "2044" },
+    { "lineId": "ln_t01_3", "materialId": "mat_a", "customerMaterialCode": "CUST-A-01", "unit": "件", "quantity": "8", "unitPrice": "10.2215", "taxBasis": "exclusive", "taxRate": "0", "currency": "CNY", "expectedGrossMinor": "8177" },
+    { "lineId": "ln_t01_4", "materialId": "mat_b", "customerMaterialCode": null, "unit": "件", "quantity": "1", "unitPrice": null, "taxBasis": "exclusive", "taxRate": "0", "currency": "CNY", "expectedGrossMinor": null }
+  ],
+  "structuralNotes": [
+    "规格型号输出口径=客户物料编码（按客户/合同范围已确认映射）；缺映射为 null 不猜测",
+    "无税单价任何非零小数部分（如 10.22、10.2215）触发整单切含税统一显示，标题/金额/税率附注/大写同步；不推造确认含税价，缺依据保持草稿",
+    "两位格式不等于 ROUND：按已确认行舍入输出并同步税额说明",
+    "unitPrice null 表示未知价格，保持 null，不转 0"
+  ],
+  "dataSource": "申请真实行与来源分配（通知保留申请当时事实）"
+}

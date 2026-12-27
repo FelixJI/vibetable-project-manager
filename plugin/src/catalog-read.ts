@@ -109,6 +109,19 @@ export async function verifyCatalogRequest(authority: Authority, original: Trans
   return snapshot;
 }
 
+export interface CatalogProject {
+  readonly row: AuthorityRow;
+  readonly projection: OverviewWorkspaceSnapshot["projections"][string];
+}
+
+/** 同一授权映射中的同一项目，且用户确认过的编号、名称仍然有效。 */
+export function currentCatalogProject(snapshot: OverviewWorkspaceSnapshot, project: CatalogProject): AuthorityRow | undefined {
+  const projection = snapshot.projections.projects;
+  if (!projection || !sameProjection(project.projection, projection)) return undefined;
+  return snapshot.rows.projects.find(row => row.id === project.row.id &&
+    row.values.code === project.row.values.code && row.values.name === project.row.values.name);
+}
+
 type FormControl = HTMLInputElement | HTMLSelectElement;
 export function controlValue(input: FormControl) {
   return input instanceof HTMLInputElement && input.type === "checkbox" ? input.checked : input.value;
@@ -118,6 +131,7 @@ export function controlValue(input: FormControl) {
 export function retainCatalogInput(
   snapshot: OverviewWorkspaceSnapshot, entity: string, row: AuthorityRow | undefined,
   controls: Iterable<FormControl>, changed: ReadonlySet<string>, relations: ReadonlyMap<string, string>,
+  requireReselection = false,
 ) {
   // 关联选择框的 null 表示没有选中候选，空串表示主动选择了「未知 / 未选择」。
   const values = new Map<string, string | boolean | null>();
@@ -136,6 +150,7 @@ export function retainCatalogInput(
   return {
     id: row?.id,
     matches(next: OverviewWorkspaceSnapshot) {
+      if (requireReselection) return false;
       for (const key of new Set([entity, ...guards.keys()])) {
         if (!sameProjection(projections[key], next.projections[key])) return false;
         const guard = guards.get(key);

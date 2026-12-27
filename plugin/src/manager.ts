@@ -4,7 +4,7 @@ import { pageRows } from "./page-rows.ts";
 import { documentLookup, type DocumentMatch } from "./document-lookup.ts";
 import { setOptions, type Choice } from "./select-options.ts";
 import { bindSearchInput, describeMaterial } from "./material-picker.ts";
-import { controlValue, PendingCatalogError, recordSources, retainCatalogInput, termsSources } from "./catalog-read.ts";
+import { controlValue, currentCatalogProject, PendingCatalogError, recordSources, retainCatalogInput, termsSources, type CatalogProject } from "./catalog-read.ts";
 import { failedWorkspaceCollections, sameProjection, setWorkspacePaging, workspacePaging, readLinkedWorkspace, workspaceSourcesChanged, readWorkspace, type OverviewWorkspaceSnapshot } from "./workspace.ts";
 import { byId } from "./domain/indexes.ts";
 import { readFailureMessage, snapshotAccessLost, snapshotLimit, WorkspaceBindingError } from "./snapshot-stage.ts";
@@ -59,6 +59,9 @@ function storedChoice(select: HTMLSelectElement, value: string): void {
   }
 }
 function labelRow(row: AuthorityRow): string { return [...new Set([row.values.code,row.values.name,row.values.label].filter(value=>typeof value === "string" && value !== ""))].join(" · ") || "未命名记录"; }
+function labelProject(row: AuthorityRow): string {
+  return [str(row.values.code) ?? "未填写项目编号", str(row.values.name) ?? "未填写项目名称"].join(" · ");
+}
 
 /** 协调业务面板与宿主的事务预览、保存和恢复。 */
 export function startManager(api: SurfaceCapabilities, report: (message: string, state?: "info" | "loading" | "error") => void, changed: (dirty: boolean) => void, confirmDiscard: ConfirmDiscard, activityChanged: (busy: boolean) => void, appBusy: () => boolean, showAppliedInvoice: () => void, locateOverview: Locate, options: { preparation?: OverviewPreparation; lazyLists?: boolean } = {}) {
@@ -95,21 +98,28 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     if (!label) return;
     return { label, keepOnSwitch: [...draftsInProgress].some(scope => scope !== "delivery") };
   }
-  function replace(scopes: readonly ("record" | "terms")[], origin: HTMLElement, action: () => void | Promise<void>, focus?: HTMLElement): void {
-    if (busy || appBusy() || authority.pending || origin.matches(":disabled") || !$("leave").hidden) return;
+  function replace(scopes: readonly ("record" | "terms")[], origin: HTMLElement, action: () => void | Promise<void>, focus?: () => HTMLElement | null): void {
+    if (busy || appBusy() || authority.pending || origin.matches(":disabled") || !$("leave").hidden || !origin.isConnected) return;
     const run = async (focusAfter?: FocusAfterConfirm) => {
-      const success = await act(async () => {await action();for (const scope of scopes) setDirty(scope,false);});
-      if (success && focus) {
-        if (focusAfter) focusAfter(focus); else focus.focus();
+      if (!origin.isConnected) return true;
+      const ok = await act(async () => {await action();for (const scope of scopes) setDirty(scope,false);});
+      const target = ok && focus?.();
+      if (target && !target.closest("[hidden]")) {
+        if (focusAfter) focusAfter(target);
+        else target.focus();
       }
-      return success;
+      return ok;
     };
     if (scopes.some(scope => draftsInProgress.has(scope))) confirmDiscard(run,origin); else void run();
   }
   let termsConfirmValid = false;
-  let recordsReady = false;
+  let recordEditor: "unavailable" | "choose-package" | "ready" = "unavailable";
   let termsReady = false;
   let entity = "projects";
+  type PackageScope = { readonly project: CatalogProject; readonly projectSearch: string };
+  type ScopedPackage = { readonly scope: PackageScope; readonly row?: AuthorityRow; readonly destination?: CatalogProject };
+  let packageScope: PackageScope | undefined;
+  let scopedPreview: ScopedPackage | undefined;
   let records: { row: AuthorityRow; label: string; searchText: string }[] = [];
   let selected: AuthorityRow | undefined;
   let recordAttempted = false;
@@ -169,23 +179,31 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       <button id="records-refresh" type="button" data-help="重新读取当前类别、关联资料与条款。有未保存输入时会先请你确认。">刷新列表</button>
     </div>
     <p id="record-read-warning" class="notice-panel" role="status" hidden>部分资料尚未刷新。选择商务条款旁的“更新可选资料”，可保留未保存的输入并重读。</p>
+    <section id="package-scope" aria-label="包件范围" hidden>
+      <div><p class="muted">当前项目</p><h3 id="package-scope-project"></h3></div>
+      <div id="package-scope-actions" class="fields"></div>
+    </section>
     <div class="manager-grid">
       <aside aria-label="资料列表">
         <label>资料类别<select id="entity-select" data-help="切换到项目、包件、物料、价格版本或其他资料。"></select></label>
         <label>查找资料<input id="record-search" type="search" autocomplete="off" placeholder="输入编码或名称" aria-controls="record-list" data-help="仅筛选已读取的列表，保留正在编辑的表单。"></label>
+        <button id="record-search-clear" type="button" hidden>清除搜索</button>
         <p id="record-count" role="status" class="muted"></p>
         <div id="record-pages" class="page-bar" hidden></div>
         <ul id="record-list" class="record-list" aria-label="已读取的资料"></ul>
       </aside>
       <div>
         <div class="section-heading"><div><h3 id="record-heading">新建项目</h3><span id="record-selection" class="muted"></span></div>
-          <div class="fields record-modes"><button id="material-list-open" type="button" hidden>粘贴物料清单</button>
+          <div id="record-actions" class="fields record-modes"><button id="material-list-open" type="button" hidden>粘贴物料清单</button>
           <button id="record-new" type="button" data-help="在当前类别新建一条记录。已有输入时会先请你确认。">新建</button></div></div>
         <div id="material-list" hidden></div>
         <form id="record-form" aria-labelledby="record-heading" novalidate>
           <div id="record-fields" class="form-grid"></div>
           <p id="record-feedback" role="status" class="notice-panel"></p>
-          <button id="record-save" class="primary" type="button" data-help="先核对变更和关联记录，再到设置确认保存。">预览保存</button>
+          <div class="fields record-save-actions">
+            <button id="record-save" class="primary" type="button" data-help="先核对变更和关联记录，再到设置确认保存。">预览保存</button>
+            <button id="record-cancel" type="button" hidden>取消编辑</button>
+          </div>
         </form>
         <div id="record-detail" class="detail"></div>
       </div>
@@ -205,7 +223,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     <h2>工作区配置</h2>
     <div class="fields"><button id="model-create" data-help="由宿主配置插件所需的业务表，执行前可在宿主确认。" type="button">创建或更新表组</button><button id="model-map" type="button">映射已有表</button><button id="model-repair" data-help="依据绑定诊断重新匹配表和字段，修复后还需确认保存校验。" type="button">修复映射</button><button id="model-read" type="button">重新读取映射</button><button id="model-status" type="button">查询配置进度</button><button id="rules-configure" data-help="本次打开工作区后需要确认校验规则，确认后才可预览保存。" type="button">${SAVE_ACTIONS.configure}</button></div>
     <p id="model-summary" role="status" tabindex="-1"></p><ul id="model-diagnostics" hidden aria-label="绑定诊断"></ul><details><summary>配置详情</summary><p id="model-state"></p><div id="model-bindings" class="table-scroll"></div></details>
-    <details><summary>连接诊断</summary><ul id="diagnostics" aria-label="能力诊断"><li>打开设置页时检测宿主能力。</li></ul></details><h3>保存与恢复</h3><p id="transaction-state" tabindex="-1">没有待处理事务</p><p id="transaction-summary" role="status"></p><section id="pending-material-list" aria-label="待新增物料" hidden></section><section id="pending-report" aria-label="待签发报表" hidden></section><div class="fields"><button id="transaction-submit" data-help="核对影响范围后提交当前预览。含删除操作时，宿主还会要求确认。" type="button" class="primary">${SAVE_ACTIONS.submit}</button><button id="transaction-recover" data-help="向宿主查询原请求的处理结果，不重复提交。" type="button">${SAVE_ACTIONS.recover}</button><button id="transaction-refresh" data-help="使用原请求重新核对预览，不会自动提交。" type="button">${SAVE_ACTIONS.refresh}</button><button id="transaction-discard" data-help="放弃待确认的预览，保留本次编辑内容。" type="button">${SAVE_ACTIONS.discard}</button></div><details><summary>事务详情</summary><p id="transaction-identity"></p><pre id="transaction-effects"></pre></details>
+    <details><summary>连接诊断</summary><ul id="diagnostics" aria-label="能力诊断"><li>打开设置页时检测宿主能力。</li></ul></details><h3>保存与恢复</h3><p id="transaction-state" tabindex="-1">没有待处理事务</p><p id="transaction-summary" role="status"></p><p id="transaction-project" hidden></p><section id="pending-material-list" aria-label="待新增物料" hidden></section><section id="pending-report" aria-label="待签发报表" hidden></section><div class="fields"><button id="transaction-submit" data-help="核对影响范围后提交当前预览。含删除操作时，宿主还会要求确认。" type="button" class="primary">${SAVE_ACTIONS.submit}</button><button id="transaction-recover" data-help="向宿主查询原请求的处理结果，不重复提交。" type="button">${SAVE_ACTIONS.recover}</button><button id="transaction-refresh" data-help="使用原请求重新核对预览，不会自动提交。" type="button">${SAVE_ACTIONS.refresh}</button><button id="transaction-discard" data-help="放弃待确认的预览，保留本次编辑内容。" type="button">${SAVE_ACTIONS.discard}</button></div><details><summary>事务详情</summary><p id="transaction-identity"></p><pre id="transaction-effects"></pre></details>
     <h3>扩展字段</h3><p class="muted">选择工作区中的表和字段查看内容，编辑请返回宿主表格。</p><div class="fields"><button id="extension-describe" type="button">查看工作区表</button><select id="extension-table" aria-label="授权扩展表"></select><button id="extension-fields-load" type="button">选择字段</button><select id="extension-field" aria-label="授权扩展字段"></select><button id="extension-query" data-help="只读取已选字段，不会修改扩展表。" type="button">读取所选字段</button></div><div id="extension-pages" class="page-bar" hidden></div><div id="extension-result" class="detail"></div>`;
   const termsFields = document.querySelector<HTMLElement>("#project-manager > .form-grid")!;
   termsFields.className="terms-groups";
@@ -273,16 +291,26 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     invoicing.availability(busy);
     const pending = authority.pending !== null;
     const writable = authority.ready && !pending && !busy;
-    $<HTMLButtonElement>("record-save").disabled = !writable || !recordsReady || materials.active;
+    $<HTMLButtonElement>("record-save").disabled = !writable || recordEditor !== "ready" || materials.active;
     const openList = $<HTMLButtonElement>("material-list-open");
     openList.hidden = entity !== "materials" || materials.active;
     openList.disabled = busy || pending || !recordSnapshot;
-    $("record-new").textContent = materials.active ? "返回单笔" : "新建";
-    materials.availability(recordsReady && !busy && !pending, writable);
+    $("record-new").textContent = materials.active ? "返回单笔" : packageScope ? "新建包件" : "新建";
+    materials.availability(recordEditor === "ready" && !busy && !pending, writable);
     for (const id of ["terms-save", "terms-confirm"]) $<HTMLButtonElement>(id).disabled = !writable || !termsWritable() || (id === "terms-confirm" && (!termsConfirmValid || !termsFacts));
     $<HTMLButtonElement>("rules-configure").disabled = busy || authority.model?.status !== "completed" || authority.pending?.phase === "submitted";
     for (const id of ["model-create", "model-map", "records-refresh", "entity-select"]) $<HTMLButtonElement>(id).disabled = busy || pending;
     $<HTMLButtonElement>("record-new").disabled = busy || pending || !recordSnapshot;
+    $<HTMLButtonElement>("record-cancel").disabled = busy || pending;
+    $<HTMLButtonElement>("record-search-clear").disabled = busy || pending || !recordSnapshot || !$<HTMLInputElement>("record-search").value;
+    for (const control of document.querySelectorAll<HTMLButtonElement>("#package-scope-actions button, #project-packages"))
+      control.disabled = busy || pending || !recordSnapshot;
+    $("record-pages").inert = busy || pending;
+    const transactionProject = $("transaction-project");
+    const previewProject = pending && authority.preview && scopedPreview && scopedPreview.scope === packageScope && !authority.catalogPreviewBlocked
+      ? (scopedPreview.destination ?? scopedPreview.scope.project).row : undefined;
+    transactionProject.hidden = !previewProject;
+    transactionProject.textContent = previewProject ? "所属项目：" + labelProject(previewProject) : "";
     for (const id of ["terms-refresh-options", "terms-reload"])
       $<HTMLButtonElement>(id).disabled = busy || pending || authority.model?.status !== "completed";
     // 修复映射仅在表组已配置或绑定失效时可用；待处理事务期间保护性禁用，避免换绑干扰原请求。
@@ -301,14 +329,14 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     const bound = authority.model?.status === "completed";
     const warning = $("record-read-warning");
     const reasons = [...new Set([recordProblem, termsProblem, historyProblem].filter(Boolean))];
-    if (!reasons.length && bound && ((recordSnapshot && !recordsReady) || (termsSnapshot && !termsReady)))
+    if (!reasons.length && bound && ((recordSnapshot && recordEditor === "unavailable") || (termsSnapshot && !termsReady)))
       reasons.push("部分资料尚未刷新。");
     warning.hidden = !reasons.length;
     if (!reasons.length) warning.textContent = "";
     else warning.textContent = reasons.join(" ") + (pending
       ? " 请先到设置核验原请求。" : bound ? " 点「更新可选资料」可保留输入并重新读取。" : " 请到设置核对权限并重新读取映射。");
     document.querySelectorAll<HTMLInputElement | HTMLSelectElement>("#record-fields input, #record-fields select")
-      .forEach(input => input.disabled = busy || pending || !recordsReady);
+      .forEach(input => input.disabled = busy || pending || recordEditor !== "ready" || input.hasAttribute("data-fixed-project"));
     const termsLocked = busy || pending || (!termsReady && (bound || !!termsProblem));
     termsInputs.forEach(input => input.disabled = termsLocked);
     $<HTMLSelectElement>("terms-draft").disabled = busy || pending || draftListBlocked || !termsSnapshot;
@@ -434,7 +462,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
   function clearableRelation(key: string): boolean {
     return (entity === "projects" && key === "customer") || (entity === "package_materials" && key === "price_version");
   }
-  function renderRecord(row?: AuthorityRow, domainPackage = packageDetails(row, entity, recordSnapshot)): void {
+  function renderRecord(row?: AuthorityRow, domainPackage = packageDetails(row, entity, recordSnapshot), newScopedPackage = false): void {
     if (!recordSnapshot || (row && !recordSnapshot.rows[entity].includes(row))) throw new Error("项目资料尚未读取，请先刷新列表。");
     retainedRecord = undefined;
     recordProblem = "";
@@ -443,15 +471,18 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       changedFields.delete(input.id);
     }
     const related = recordSnapshot.rows;
-    recordsReady = false;
+    recordEditor = "unavailable";
     materials.close();
     selected = row;
     selectRecord();
     recordAttempted = false; touchedRecordFields.clear();
     const definition = MODEL_DECLARATION.entities.find(item => item.key === entity)!;
     const required = requiredFields(entity);
+    const scopeIdle = !!packageScope && !row && !newScopedPackage;
+    const fixedProject = newScopedPackage ? packageScope?.project.row : undefined;
     const mode = !row ? "新建" : IMMUTABLE_ENTITIES.includes(entity) ? "查看" : "查看 / 编辑";
-    $("record-heading").textContent = mode + definition.label;
+    $("record-heading").textContent = scopeIdle ? "所属包件" : mode + definition.label;
+    renderPackageActions();
     $("record-selection").textContent = row ? (entity === "materials" ? describeMaterial(row).label : labelFor(row)) : "";
     $("record-fields").replaceChildren();
     for (const field of editableFields(entity)) {
@@ -460,9 +491,15 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       wrapper.append(caption);
       let input: HTMLInputElement | HTMLSelectElement;
       if (field.relation || CHOICES[`${entity}.${field.key}`]) {
-        const select = document.createElement("select"); option(select,"","未知 / 未选择");
-        if (field.relation) for (const target of related[field.relation.entity]) option(select,target.id,labelFor(target));
-        else for (const [value,label] of CHOICES[`${entity}.${field.key}`]) option(select,value,label);
+        const select = document.createElement("select");
+        if (fixedProject && field.key === "project") {
+          select.dataset.fixedProject = "";
+          option(select, fixedProject.id, labelProject(fixedProject));
+        } else {
+          option(select,"","未知 / 未选择");
+          if (field.relation) for (const target of related[field.relation.entity]) option(select,target.id,labelFor(target));
+        }
+        if (!field.relation) for (const [value,label] of CHOICES[`${entity}.${field.key}`]) option(select,value,label);
         input = select;
       } else { input = document.createElement("input"); input.type = field.type === "date" ? "date" : field.type === "bool" ? "checkbox" : "text"; }
       input.id = `field-${field.key}`; input.dataset.key = field.key;
@@ -471,7 +508,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
         input.inputMode = "decimal";
         input.dataset.help = field.key === "price" ? "单价最多保留 4 位小数。" : "数量最多保留 3 位小数。空白表示未知。";
       }
-      const value = row?.values[field.key];
+      const value = fixedProject && field.key === "project" ? fixedProject.id : row?.values[field.key];
       if (input instanceof HTMLInputElement && input.type === "checkbox") input.checked = value === true;
       else if (input instanceof HTMLSelectElement && field.relation) {
         input.value = relatedRow(field.relation.entity, value)?.id ?? "";
@@ -482,7 +519,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       const feedback = document.createElement("small"); feedback.id = `feedback-${field.key}`; feedback.className = "field-feedback"; input.setAttribute("aria-describedby",feedback.id);
       rememberOriginal(input);
       const edited = () => {
-        if (!input.isConnected || !recordsReady || input.disabled) return;
+        if (!input.isConnected || recordEditor !== "ready" || input.disabled) return;
         trackEdit(input);
         touchedRecordFields.add(field.key);
         setDirty("record",true);
@@ -500,8 +537,9 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
         const p = document.createElement("p");p.textContent="质保约定见商务条款。";$("record-detail").append(p);
       }
     } else $("record-detail").replaceChildren();
-    $("record-form").hidden = !!row && IMMUTABLE_ENTITIES.includes(entity);
-    recordsReady = true;
+    $("record-form").hidden = scopeIdle || (!!row && IMMUTABLE_ENTITIES.includes(entity));
+    $("record-cancel").hidden = !packageScope || scopeIdle;
+    recordEditor = scopeIdle ? "choose-package" : "ready";
     recordFeedback(); availability();
   }
   function showMaterialList(text = "") {
@@ -541,16 +579,20 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     if (input instanceof HTMLInputElement && input.type === "checkbox") input.checked = false;
     else input.value = "";
   }
-  function hideRecord(): void {
+  function hideRecord(keepScope = false): void {
     if (materials.active) materials.invalidate("原文已保留，重新读取资料后请再核对。");
     const relations = new Map<string, string>(editableFields(entity).flatMap(field => field.relation
       ? [[`field-${field.key}`, field.relation.entity] as const] : []));
     if (!retainedRecord && recordSnapshot && draftsInProgress.has("record"))
-      retainedRecord = retainCatalogInput(recordSnapshot, entity, selected, recordFields(), changedFields, relations);
+      retainedRecord = retainCatalogInput(recordSnapshot, entity, selected, recordFields(), changedFields, relations, !!packageScope);
+    if (!keepScope) packageScope = undefined;
     recordSnapshot = undefined;
-    recordsReady = false;
+    recordEditor = "unavailable";
     selected = undefined;
     records = visibleMatches = [];
+    renderPackageActions();
+    if (retainedRecord) $("record-form").hidden = false;
+    $("record-cancel").hidden = true;
     list.replaceChildren();
     $("record-pages").replaceChildren();
     $("record-pages").hidden = true;
@@ -651,22 +693,34 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     catch (error) {
       // 无效日期、缺失守卫等校验错误仍须阻止预览，但不撤下已读取的另一侧，也不销毁手填输入。
       if (snapshotAccessLost(error)) revokeCatalog(error, undefined, purpose === "record" ? undefined : purpose);
-      else if (purpose === "record" && !(error instanceof PluginCapabilityError) && !draftsInProgress.has("record")) recordsReady = false;
+      else if (purpose === "record" && !(error instanceof PluginCapabilityError) && !draftsInProgress.has("record") && !packageScope) recordEditor = "unavailable";
+      if (purpose === "record" && packageScope) {
+        if (!snapshotAccessLost(error) && termsSnapshot) withdrawPackageTerms();
+        invalidatePackageScope();
+      }
       throw error;
     }
   }
 
   const recordPageSize = 50;
+  const scopedPackagePageSize = 15;
   const search = $<HTMLInputElement>("record-search");
   const list = $("record-list");
   let visibleMatches = records;
   function selectRecord(): void {
+    if (!recordSnapshot) return;
     const filtered = !!search.value.trim();
     const count = !records.length ? "尚无记录，可从“新建”开始。"
       : !visibleMatches.length ? "没有匹配的资料，请更换关键词。"
       : filtered ? `匹配 ${visibleMatches.length} 条，共 ${records.length} 条` : `共 ${records.length} 条`;
     const outside = entity === "materials" && filtered && selected && !visibleMatches.some(item => item.row.id === selected?.id);
-    $("record-count").textContent = outside ? count + " 当前所选物料不匹配筛选。" : count;
+    const clear = $<HTMLButtonElement>("record-search-clear");
+    clear.hidden = !packageScope;
+    clear.disabled = !search.value;
+    $("record-count").textContent = packageScope
+      ? `匹配 ${visibleMatches.length} 条 · 所属 ${records.length} 条 · 全部 ${recordSnapshot.rows.packages.length} 条` +
+        (!records.length ? "。当前项目尚无包件，可新建包件。" : !visibleMatches.length ? "。没有匹配的包件。" : "")
+      : outside ? count + " 当前所选物料不匹配筛选。" : count;
     for (const control of list.querySelectorAll("button")) {
       if (selected && control.dataset.record === selected.id) control.setAttribute("aria-current", "true");
       else control.removeAttribute("aria-current");
@@ -687,7 +741,12 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
         control.disabled = busy || authority.pending !== null;
         control.onclick = () => {
           if (!list.contains(control)) return;
-          replace(["record"], control, () => renderRecord(row));
+          const scope = packageScope;
+          replace(["record"], control, async () => {
+            if (!scope) { renderRecord(row); return; }
+            const snapshot = await readScopedPackages({scope, row});
+            renderRecords(snapshot, "packages", {id:row.id});
+          }, scope ? () => $("field-code") : undefined);
         };
         li.append(control);
         fragment.append(li);
@@ -695,21 +754,163 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       list.replaceChildren(fragment);
       list.scrollTop = 0;
       selectRecord();
-    }, undefined, { size: recordPageSize, initialIndex });
+    }, undefined, { size: packageScope ? scopedPackagePageSize : recordPageSize, initialIndex });
   }
-  bindSearchInput(search, () => filterRecords());
+  bindSearchInput(search, () => { if (!search.disabled && !busy && !authority.pending) filterRecords(); });
+  $("record-search-clear").onclick = () => {
+    if (!packageScope || busy || authority.pending) return;
+    search.value = "";
+    filterRecords();
+    search.focus();
+  };
 
-  function renderRecords(snapshot: OverviewWorkspaceSnapshot, next: string, keepId?: string, recover = false): void {
+  function catalogButton(id: string, label: string, run: (control: HTMLButtonElement) => void): HTMLButtonElement {
+    const control = document.createElement("button");
+    control.id = id;
+    control.type = "button";
+    control.textContent = label;
+    control.onclick = () => run(control);
+    return control;
+  }
+  function renderPackageActions(): void {
+    const scope = packageScope;
+    $("package-scope").hidden = !scope;
+    $("package-scope-project").textContent = scope ? labelProject(scope.project.row) : "";
+    $("record-search-clear").hidden = !scope;
+    const actions = $("package-scope-actions");
+    actions.replaceChildren();
+    $("project-packages")?.remove();
+
+    if (scope) {
+      actions.append(
+        catalogButton("package-return-project", "返回原项目", control => replace(["record"], control, async () => {
+          const snapshot = await readPackageCatalog([...new Set([...recordSources("projects"), ...recordSources("packages")])]);
+          const project = currentCatalogProject(snapshot, scope.project);
+          renderRecords(snapshot, "projects", {id:project?.id});
+          if (!project) {
+            report("原项目已删除、改号或变更，请重新选择项目。", "error");
+            return;
+          }
+          search.value = scope.projectSearch;
+          const index = records.findIndex(item => item.row.id === project.id);
+          filterRecords(search.value ? 0 : index);
+        }, () => $("project-packages") ?? search)),
+        catalogButton("package-show-all", "全部包件", control => replace(["record"], control, async () => {
+          const snapshot = await readPackageCatalog();
+          renderRecords(snapshot, "packages", {scope:null});
+        }, () => search)),
+      );
+    } else if (entity === "projects" && selected && recordSnapshot) {
+      const project: CatalogProject = {row:selected, projection:recordSnapshot.projections.projects};
+      const control = catalogButton("project-packages", "查看所属包件", origin => {
+        const nextScope: PackageScope = {project, projectSearch:search.value};
+        replace(["record"], origin, async () => {
+          const snapshot = await readScopedPackages({scope:nextScope});
+          renderRecords(snapshot, "packages", {scope:nextScope});
+        }, () => search);
+      });
+      $("record-actions").prepend(control);
+    }
+  }
+  function invalidatePackageScope(problem = "当前包件范围无法核验，已解除范围。请重新读取列表后选择项目。"): void {
+    if (scopedPreview) authority.revokeCatalog(key => key === "projects" || key === "packages");
+    recordProblem = problem;
+    hideRecord();
+  }
+  function packageScopeProblem(snapshot: OverviewWorkspaceSnapshot, {scope, row, destination}: ScopedPackage): string | undefined {
+    if (!currentCatalogProject(snapshot, scope.project))
+      return "当前项目已删除、改号或变更，已解除包件范围。请重新读取列表后选择项目。";
+    if (row && !snapshot.rows.packages.some(item => item.id === row.id && item.values.project === scope.project.row.id &&
+        item.digest === row.digest))
+      return "包件已变更、删除或转到其他项目。请重新读取列表后选择资料。";
+    if (destination && !currentCatalogProject(snapshot, destination))
+      return "改选的项目已删除、改号或变更。请重新读取列表后选择资料。";
+  }
+  function checkPackageScope(snapshot: OverviewWorkspaceSnapshot, selection: ScopedPackage): void {
+    const problem = packageScopeProblem(snapshot, selection);
+    if (!problem) return;
+    if (termsSnapshot && termsSources.every(key => snapshot.rows[key]) &&
+        workspaceSourcesChanged(termsSnapshot, snapshot, ["packages", "agreements"]))
+      renderLinkedTerms(snapshot, "", undefined, guardPackageTerms());
+    invalidatePackageScope(problem);
+    throw new Error(problem);
+  }
+  function verifyPreviewScope(): void {
+    if (!scopedPreview) return;
+    // 宿主响应期间项目仍可能变化。用生成确认明细的同一份资料复核，不显示相互矛盾的归属。
+    const snapshot = authority.catalogReviewSnapshot;
+    if (!snapshot) {
+      invalidatePackageScope();
+      throw new Error(recordProblem);
+    }
+    checkPackageScope(snapshot, scopedPreview);
+  }
+  function withdrawStaleScopedCatalog(snapshot: OverviewWorkspaceSnapshot): void {
+    if (!packageScope) return;
+    const shared = ["packages", "agreements"];
+    if (termsSnapshot && workspaceSourcesChanged(termsSnapshot, snapshot, shared)) withdrawPackageTerms();
+    if (recordSnapshot && workspaceSourcesChanged(recordSnapshot, snapshot, shared))
+      invalidatePackageScope("包件或合同资料已变化。已保留手填内容，请重新读取列表后选择资料。");
+  }
+  function withdrawPackageTerms(): void {
+    hideTerms(false, !!selectedDraft);
+    $("terms-history").replaceChildren();
+    setOptions($<HTMLSelectElement>("terms-version"), [], "请重新读取");
+    termsProblem = "包件与条款资料尚未一同核对。请更新可选资料。";
+  }
+  function guardPackageTerms(): boolean {
+    const keepInput = keepTermsOnRefresh() || !!selectedDraft;
+    // 捕获旧选择的守卫，再重建候选。变更的关联须重新选择。
+    if (keepInput) withdrawPackageTerms();
+    return keepInput;
+  }
+  async function readPackageCatalog(sources = recordSources("packages")): Promise<OverviewWorkspaceSnapshot> {
+    try {
+      const { snapshot, linkedChanged } = await readCatalog(readLinkedWorkspace(authority, sources, termsSources, termsSnapshot, "refresh"), "record");
+      if (linkedChanged) renderLinkedTerms(snapshot, "", undefined, guardPackageTerms());
+      return snapshot;
+    } catch (error) {
+      if (!snapshotAccessLost(error) && termsSnapshot) withdrawPackageTerms();
+      throw error;
+    }
+  }
+  function renderLinkedTerms(snapshot: OverviewWorkspaceSnapshot, id: string, targetPackage?: string, keepInput = false): void {
+    try { renderTerms(snapshot, id, targetPackage, keepInput); }
+    catch (error) {
+      withdrawStaleScopedCatalog(snapshot);
+      throw error;
+    }
+  }
+  async function readScopedPackages(selection: ScopedPackage, verifyOnly = false): Promise<OverviewWorkspaceSnapshot> {
+    const snapshot = await readPackageCatalog();
+    checkPackageScope(snapshot, selection);
+    if (verifyOnly && recordSnapshot && workspaceSourcesChanged(recordSnapshot, snapshot, ["packages", "agreements"])) {
+      const problem = "包件或合同资料已变化。已保留手填内容，请重新读取列表后选择资料。";
+      invalidatePackageScope(problem);
+      throw new Error(problem);
+    }
+    return snapshot;
+  }
+
+  function renderRecords(snapshot: OverviewWorkspaceSnapshot, next: string, {
+    id:keepId, recover = false, scope = next === "packages" ? packageScope : undefined, newScopedPackage = false,
+  }: { id?: string; recover?: boolean; scope?: PackageScope | null; newScopedPackage?: boolean } = {}): void {
     // 先校验即将保留的详情。无效编号或多重合同不能只替换列表，留下旧详情和旧候选。
     const retained = recover ? retainedRecord : undefined;
     const resume = retained?.matches(snapshot);
     if (resume) keepId = retained?.id;
-    const rows = snapshot.rows[next];
+    const rows = scope ? snapshot.rows.packages.filter(row => row.values.project === scope.project.row.id) : snapshot.rows[next];
     const index = keepId ? rows.findIndex(row => row.id === keepId) : -1;
-    const details = packageDetails(rows[index], next, snapshot);
+    let details: ReturnType<typeof packageDetails>;
+    try { details = packageDetails(rows[index], next, snapshot); }
+    catch (error) {
+      withdrawStaleScopedCatalog(snapshot);
+      throw error;
+    }
     recordSnapshot = snapshot;
-    if (entity !== next) search.value = "";
+    if (entity !== next || packageScope !== (scope ?? undefined)) search.value = "";
     entity = next;
+    packageScope = scope ?? undefined;
     $<HTMLSelectElement>("entity-select").value = next;
     search.placeholder = next === "materials" ? "输入编号、名称或规格图号" : "输入编码或名称";
     records = rows.map(row => {
@@ -719,7 +920,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     });
     filterRecords(!search.value && index > 0 ? index : 0);
     const materialText = recover && materials.active && next === "materials" ? materials.input.value : undefined;
-    renderRecord(rows[index], details);
+    renderRecord(rows[index], details, newScopedPackage);
     if (materialText !== undefined) showMaterialList(materialText);
     if (retained) {
       retained.restore(recordFields(), !!resume);
@@ -727,45 +928,63 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       if (resume) recordFeedback();
       else {
         retainedRecord = retained;
-        recordsReady = false;
+        recordEditor = "unavailable";
         $("record-heading").textContent = "待核对的输入";
         recordProblem = "原记录、关联资料或绑定已变化。已保留手填内容，请记下后重新选取资料或点「新建」。";
       }
     }
   }
-  async function refreshRecords(next = entity, scope: "records" | "both" | "keepTerms" | "recover" = "records", checkCaseScope = false): Promise<void> {
+  async function refreshRecords(next = entity, mode: "records" | "both" | "keepTerms" | "recover" = "records",
+    {checkCaseScope = false, allPackages = false, id}: {checkCaseScope?: boolean; allPackages?: boolean; id?: string} = {}): Promise<void> {
+    const scope = next === "packages" && !allPackages ? packageScope ?? null : null;
     const sources = checkCaseScope
       ? [...new Set([...recordSources(next), "projects", "packages", "package_agreement_bindings"])]
       : recordSources(next);
-    if (scope !== "records") {
+    if (mode !== "records") {
       const snapshot = await readCatalog(readWorkspace(authority, [...new Set([...sources, ...termsSources])]), "record");
       // 刷新列表仅在用户已确认放弃在编条款时替换输入。未修改的受限草稿也要核对原关联。
-      const discardTerms = scope === "both" && draftsInProgress.has("terms");
-      renderTerms(snapshot, selectedDraft?.id ?? "", undefined, !discardTerms && keepTermsOnRefresh());
-      renderRecords(snapshot, next, undefined, scope === "recover");
+      if (scope) checkPackageScope(snapshot, {scope});
+      const discardTerms = mode === "both" && draftsInProgress.has("terms");
+      const draftId = selectedDraft?.id ?? "";
+      const sharedChanged = scope && termsSnapshot && workspaceSourcesChanged(termsSnapshot, snapshot, ["packages", "agreements"]);
+      const keepInput = !discardTerms && (sharedChanged ? guardPackageTerms() : keepTermsOnRefresh());
+      renderLinkedTerms(snapshot, draftId, undefined, keepInput);
+      renderRecords(snapshot, next, {id, scope, recover:mode === "recover"});
       return;
     }
     const { snapshot, linkedChanged } = await readCatalog(readLinkedWorkspace(authority, sources, termsSources, termsSnapshot, "refresh"), "record");
+    if (scope) checkPackageScope(snapshot, {scope});
     if (linkedChanged) {
-      if (draftsInProgress.has("terms")) throw new Error("条款资料已变化，输入已保留。请核对条款后刷新列表。");
-      renderTerms(snapshot, selectedDraft?.id ?? "", undefined, keepTermsOnRefresh());
+      if (draftsInProgress.has("terms")) {
+        if (packageScope) {
+          invalidatePackageScope("包件或条款资料已变化。已保留手填内容，请重新读取列表后选择资料。");
+          withdrawPackageTerms();
+        }
+        throw new Error("条款资料已变化，输入已保留。请核对条款后刷新列表。");
+      }
+      renderLinkedTerms(snapshot, selectedDraft?.id ?? "", undefined, keepTermsOnRefresh());
     }
-    renderRecords(snapshot, next);
+    renderRecords(snapshot, next, {id, scope});
   }
   async function refreshUnedited(loadedOnly: boolean): Promise<void> {
-    if (!loadedOnly && !recordsReady && (!draftsInProgress.has("record") || retainedRecord))
+    if (!loadedOnly && recordEditor !== "ready" && (!draftsInProgress.has("record") || retainedRecord))
       return refreshRecords(entity, "recover");
     const refreshCatalog = !draftsInProgress.has("record") && (!loadedOnly || !!recordSnapshot);
     const refreshDrafts = !keepTermsOnRefresh() && (!loadedOnly || !!termsSnapshot);
-    if (refreshCatalog) await refreshRecords(entity, refreshDrafts ? "both" : "records");
+    if (refreshCatalog) await refreshRecords(entity, refreshDrafts ? "both" : "records",
+      {id:packageScope ? selected?.id : undefined});
     else if (refreshDrafts) await refreshTerms();
     if (!loadedOnly && !termsSnapshot && draftsInProgress.has("terms")) await refreshTerms();
   }
-  async function prepare(plan: TransactionPlan, after: NonNullable<typeof afterApplied>): Promise<void> {
+  async function prepare(plan: TransactionPlan, after: NonNullable<typeof afterApplied>, selection?: ScopedPackage): Promise<void> {
     try { await authority.prepare(plan); }
     catch (error) {
       if (error instanceof PendingCatalogError) {
-        if (authority.pending) afterApplied = after;
+        // 宿主已签发原请求时，资料核对失败也必须保留刷新和提交所需的原项目依据。
+        if (authority.pending) {
+          afterApplied = after;
+          scopedPreview = selection;
+        }
         throw error;
       }
       if (isMaterialListPlan(plan) && error instanceof PluginCapabilityError &&
@@ -776,6 +995,8 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       throw new Error(describeCommitFailure(error, "preview", null).message);
     }
     afterApplied = after;
+    scopedPreview = selection;
+    verifyPreviewScope();
     report(authority.preview && !reportReview.canConfirm(authority.preview)
       ? "签发预览已返回，业务数据尚未保存。请到设置查看待签发核对。"
       : "预览已就绪，业务数据尚未保存。请到设置核对后确认保存。");
@@ -855,15 +1076,37 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
   }
   async function refreshTerms(targetPackage?: string, id = selectedDraft?.id ?? "", keepInput = false, caseProject?: string | null, purpose?: "switch" | "confirm"): Promise<void> {
     const { snapshot, linkedChanged } = await readCatalog(readLinkedWorkspace(authority, termsSources, recordSources(entity),
-      recordSnapshot, termsSnapshot ? "refresh" : "fill"), purpose);
+      recordSnapshot, termsSnapshot ? "refresh" : "fill"), purpose).catch(error => {
+      if (packageScope && !snapshotAccessLost(error)) {
+        invalidatePackageScope();
+        if (termsSnapshot) withdrawPackageTerms();
+      }
+      throw error;
+    });
+    const scopedSourcesChanged = packageScope && termsSnapshot &&
+      workspaceSourcesChanged(termsSnapshot, snapshot, ["packages", "agreements"]);
+    const rejectLocation = (message: string): never => {
+      withdrawStaleScopedCatalog(snapshot);
+      throw new Error(message);
+    };
     if (purpose === "switch" && id && !snapshot.rows.terms_drafts.some(row => row.id === id))
-      throw new Error("所选草稿已删除，原输入已保留。请更新可选资料。");
+      rejectLocation("所选草稿已删除，原输入已保留。请更新可选资料。");
     // 条款侧仅选中包件，不选中阶段。用同一份条款快照核对将要选中的包件。
     if (caseProject !== undefined && (!caseProject || !snapshot.rows.packages.some(row => row.id === targetPackage && row.values.project === caseProject)))
-      throw new Error("案件来源包件归属已变化或无法核验，本次未定位。请重新读取总览后核对原案。");
-    if (targetPackage && !snapshot.rows.packages.some(row => row.id === targetPackage)) throw new Error("找不到来源包件，请刷新总览后重新办理。");
-    if (linkedChanged && draftsInProgress.has("record")) throw new Error("资料已变化，未保存的输入已保留。请核对资料后刷新列表。");
-    if (linkedChanged) renderRecords(snapshot, entity, selected?.id);
+      rejectLocation("案件来源包件归属已变化或无法核验，本次未定位。请重新读取总览后核对原案。");
+    if (targetPackage && !snapshot.rows.packages.some(row => row.id === targetPackage)) rejectLocation("找不到来源包件，请刷新总览后重新办理。");
+    if (linkedChanged) {
+      const problem = packageScope && packageScopeProblem(snapshot, {scope:packageScope, row:selected});
+      if (problem) invalidatePackageScope(problem);
+      else {
+        if (draftsInProgress.has("record")) {
+          if (!scopedSourcesChanged) throw new Error("资料已变化，未保存的输入已保留。请核对资料后刷新列表。");
+          invalidatePackageScope();
+        } else renderRecords(snapshot, entity, {id:selected?.id});
+      }
+    }
+    const protectSelection = scopedSourcesChanged && !targetPackage && purpose !== "switch" && keepInput;
+    if (protectSelection) guardPackageTerms();
     renderTerms(snapshot, id, targetPackage, keepInput || (!termsSnapshot && keepTermsOnRefresh() && purpose !== "switch"));
   }
   function renderTerms(snapshot: OverviewWorkspaceSnapshot, id: string, targetPackage?: string, keepInput = false): void {
@@ -985,17 +1228,21 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     termsReady = false;
     return refreshTerms();
   }
-  function refreshSavedRecords(): Promise<void> {
+  function refreshSavedRecords(result: TransactionApplied): Promise<void> {
+    const scope = packageScope;
+    const keepId = scope ? result.newIds.packages?.record ?? selected?.id : undefined;
     retainedRecord = undefined;
     materials.close();
+    scopedPreview = undefined;
     setDirty("record", false);
     // 即使联合刷新仅在条款侧失败，也不能重新选中写入前的记录。
     recordProblem = "资料已保存，请重新读取列表。";
-    hideRecord();
-    return refreshRecords(entity, keepTermsOnRefresh() ? "keepTerms" : "both");
+    hideRecord(!!scope);
+    if (scope) search.value = "";
+    return refreshRecords(entity, keepTermsOnRefresh() ? "keepTerms" : "both", {id:keepId});
   }
   const saveRecord = (): void => {
-    if (!recordsReady || !recordSnapshot || $<HTMLButtonElement>("record-save").disabled) return;
+    if (recordEditor !== "ready" || !recordSnapshot || $<HTMLButtonElement>("record-save").disabled) return;
     recordAttempted=true;recordFeedback();
     $("record-fields").querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
     void act(async () => {
@@ -1007,7 +1254,18 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
         if (select.selectedIndex < 0 || (target && !relatedRow(field.relation.entity, target)))
           throw new Error(`${field.label}已不可用，请刷新资料并重新选择。`);
       }
-      await prepare(catalogPlan(entity,values,selected), refreshSavedRecords);
+      const scope = packageScope;
+      const row = selected;
+      let selection: ScopedPackage | undefined;
+      if (scope) {
+        if (!row && values.project !== scope.project.row.id) throw new Error("请重新打开当前项目的包件表单。");
+        const target = relatedRow("projects", values.project);
+        const destination = target && target.id !== scope.project.row.id
+          ? {row:target, projection:recordSnapshot!.projections.projects} : undefined;
+        selection = {scope, row, destination};
+        await readScopedPackages(selection, true);
+      }
+      await prepare(catalogPlan(entity,values,row), refreshSavedRecords, selection);
     });
   };
   $("material-list-open").onclick = () => {
@@ -1015,7 +1273,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     replace(["record"], $("material-list-open"), () => {
       renderRecord();
       showMaterialList();
-    }, materials.input);
+    }, () => materials.input);
   };
   materials.check.onclick = async () => {
     if (materials.check.disabled) return;
@@ -1045,11 +1303,22 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
   // Host iframe intentionally omits allow-forms; all saves use the same business handler.
   $("record-form").addEventListener("keydown", event => {if(event.key === "Enter" && !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey && event.target instanceof HTMLInputElement){event.preventDefault();saveRecord();}});
   $("entity-select").onchange = () => {const next=$<HTMLSelectElement>("entity-select").value;$<HTMLSelectElement>("entity-select").value=entity;replace(["record"],$("entity-select"),() => refreshRecords(next));};
-  $("record-new").onclick = () => replace(["record"],$("record-new"),() => renderRecord());
+  $("record-new").onclick = () => {
+    const scope = packageScope;
+    replace(["record"], $("record-new"), async () => {
+      if (!scope) { renderRecord(); return; }
+      const snapshot = await readScopedPackages({scope});
+      renderRecords(snapshot, "packages", {scope, newScopedPackage:true});
+    }, scope ? () => $("field-code") : undefined);
+  };
+  $("record-cancel").onclick = () => {
+    if (!packageScope) return;
+    replace(["record"], $("record-cancel"), () => renderRecord(), () => $("record-new"));
+  };
   $("records-refresh").onclick = () => replace(["record","terms"],$("records-refresh"),async () => {await refreshRecords(entity, "both");report("已重新查询宿主数据与并发守卫；未自动重试写入。");});
   $("terms-refresh-options").onclick = () => void act(async () => {
     if (authority.pending || authority.model?.status !== "completed") return;
-    if (!recordsReady && (!draftsInProgress.has("record") || retainedRecord)) await refreshRecords(entity, "recover");
+    if (recordEditor !== "ready" && (!draftsInProgress.has("record") || retainedRecord)) await refreshRecords(entity, "recover");
     else await refreshTerms(undefined, selectedDraft?.id ?? "", keepTermsOnRefresh());
     report("已更新包件、合同和条款列表。未保存的输入已保留。");
   });
@@ -1177,6 +1446,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     const preview = authority.preview;
     if (authority.catalogPreviewBlocked) throw new Error("原预览已失效，请核验原请求。");
     if (preview && !reportReview.canConfirm(preview)) throw new Error("请先核对原请求的待签发报表。");
+    if (scopedPreview && preview) await readScopedPackages(scopedPreview, true);
     let result: TransactionApplied | null;
     try { result = await reviewTransition(() => authority.submit()); }
     catch (error) {
@@ -1198,6 +1468,8 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     else report(`原请求状态：${result?.status ?? "无待处理请求"}。没有自动提交。`);
   });
   $("transaction-refresh").onclick = () => void act(async () => {
+    if (scopedPreview && authority.pending?.phase === "prepared" && !authority.catalogPreviewBlocked)
+      await readScopedPackages(scopedPreview, true);
     let result;
     try { result = await reviewTransition(() => authority.refreshPrepared()); }
     catch (error) {
@@ -1206,6 +1478,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       throw new Error(commitFailure(error, "refresh"));
     }
     if (result.status === "applied") return finishApplied("原请求已应用。", result);
+    if (result.status === "prepared") verifyPreviewScope();
     if (result.status === "prepared") report(reportReview.canConfirm(result)
       ? "已显式刷新同一请求预览。请重新核对后确认保存，没有自动提交。"
       : "已显式刷新同一请求预览。请查看待签发核对，没有自动提交。");
@@ -1218,6 +1491,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     try { await reviewTransition(() => authority.discardUnsubmitted()); }
     catch (error) { throw new Error(error instanceof Error ? error.message : String(error)); }
     afterApplied = null;
+    scopedPreview = undefined;
     report(unavailable ? "已放弃尚未提交预览。请先重新读取资料并核对保留的输入。" : hadForm ? "已放弃尚未提交预览；表单保留，可重新预览。" : "已放弃尚未提交预览；本会话没有原表单，可重新预览。");
   });
   const table = $<HTMLSelectElement>("extension-table");
@@ -1383,7 +1657,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       // 总览下钻首次进入本项目页不经 openProjects：与 openProjects 相同只补读尚未加载的另一侧（已加载 / 有草稿的一侧不动，不全量重读），
       // 且缺失侧先于目标定位读取，使目标行的选中 / 包件选择成为本次 act 的最终状态（条款读取不清记录表单，记录读取在条款选择之前）。
       else if (entity && EDITABLE_ENTITIES.some(key => key === entity)) {
-        await refreshRecords(entity, "records", !!verifyCase);
+        await refreshRecords(entity, "records", {checkCaseScope:!!verifyCase, allPackages:true});
         if (!termsSnapshot) await refreshTerms();
         verifyCase?.(recordSnapshot?.rows);
         const index = records.findIndex(item => item.row.id === recordId);

@@ -3,6 +3,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { awaitPreparedRequestId, logicalRows, physicalFields, quantityUnits } from "./delivery-flow.mjs";
 
+import { verifyProjectPackages } from "./project-packages.mjs";
+
 const START = "2026-12-25", END = "2027-01-03", AS_OF = "2026-12-31";
 const COUNT_UNIT = "列";
 const OBJECT_SECTION = "列批完成度（整列批）";
@@ -205,7 +207,7 @@ export async function verifyOverviewGac(context) {
   // ════════════════════════════════════════════════════════════════════════════════════
   await named("AC2·原生建档：包件 QA8-PKG2、物料 QA8-B、义务 A/B 各 2 件、定额 QA8-Q（A 1/列 + B 1/列）", async () => {
     await nav("projects");
-    ids.pkg2 = await newMaster("packages", "code", { code: "QA8-PKG2", name: "合成总览包件二", project: ids.project });
+    ids.pkg2 = await verifyProjectPackages(context, ids);
     await saveRecord("package_agreement_bindings", { package: ids.pkg2, agreement: ids.agreement, bound_date: "2026-01-01" });
     ids.materialB = await newMaster("materials", "code", { code: "QA8-B", name: "合成配件乙", spec: "合成图号乙", unit: "件" });
     // 义务（确认来源）：A、B 各 2 件，归属 QA8-PKG2

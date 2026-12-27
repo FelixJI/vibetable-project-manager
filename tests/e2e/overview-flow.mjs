@@ -4,6 +4,7 @@ import path from "node:path";
 import { awaitPreparedRequestId, logicalRows, physicalFields } from "./delivery-flow.mjs";
 
 import { verifyOverviewGac } from "./overview-gac.mjs";
+import { verifyProjectPackages } from "./project-packages.mjs";
 
 export async function runOverviewFlow({ page, frame, owner, workspace, bindings, hostRead, observeTable, saveRecord, check, confirmTransaction, observed, capture, extension, openForProject }) {
   page.setDefaultTimeout(120000);
@@ -372,6 +373,15 @@ export async function runOverviewFlow({ page, frame, owner, workspace, bindings,
       assert.equal(await at("ov-case-list").locator('[data-case="' + saved.caseId + '"]').getAttribute("data-status"),"closed");
     });
   }
+  if (!hot) await check("冷重开从原项目定位所属两个包件并按真实表核对", async () => {
+    const prior = JSON.parse(await fs.readFile(path.join(owner.runRoot, "overview-gac.json"), "utf8"));
+    assert.equal(prior.evidence.runId, owner.runId);
+    assert.equal(prior.evidence.workspaceId, workspace.workspaceId);
+    const pkg2 = prior.evidence.ac2Seed.pkg2;
+    assert.ok(pkg2);
+    await nav("projects").click();
+    await verifyProjectPackages({ page, frame, owner, workspace, bindings, hostRead, observeTable }, { ...report.ids, pkg2 });
+  });
   if (!hot) await check("以宿主当前项目表授权读取并筛选真实用户扩展字段", async () => {
     await openForProject();
     await nav("overview").click();

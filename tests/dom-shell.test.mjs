@@ -4913,3 +4913,247 @@ test("条款与资料联合读取时拒读单表只撤下该侧，原版本可�
   assert.deepEqual(host.writes(), []);
   assert.deepEqual(shell.pageErrors, []);
 });
+
+async function openMaterialList(t, host, configure = true) {
+  const shell = await openCatalog(t, host, configure);
+  assert.ok(shell.$("material-list-open")?.hidden, "只在物料类别显示清单入口");
+  selectValue(shell, "entity-select", "materials"); await flush(8);
+  assert.equal(shell.$("material-list-open").hidden, false);
+  shell.click(shell.$("material-list-open")); await flush(4);
+  assert.equal(shell.doc.activeElement, shell.$("material-list-input"));
+  return shell;
+}
+
+async function checkList(shell, text) {
+  shell.type(shell.$("material-list-input"), text);
+  shell.click(shell.$("material-list-check")); await flush(6);
+}
+const materialText = "物料编号\t物料名称\t规格图号\t计量单位\r\n\r\n0007\t合成零件\t\t米\r\n7\t部件 B\t图 1\t件\r\n";
+
+test("物料清单在原文定位错误，核对失效和重做，一次预览保存后保留另一侧草稿", async t => {
+  const host = catalogReadHost({submit:"applied"});
+  host.rows.set("materials", [{id:"old", values:{code:"OLD", name:"原件"}}]);
+  const shell = await openMaterialList(t, host), { $, click, type } = shell;
+  const text = $("material-list-input");
+  selectValue(shell, "terms-draft", "draft-synthetic"); await flush(6);
+  type($("terms-note"), "暂不保存条款");
+  await checkList(shell, materialText + "\r\n7\t同号\t\t米\r\nOLD\t已建\t\t件");
+  assert.match($("material-list-summary").textContent, /3 行待修改/);
+  assert.match($("material-list-issues").textContent, /第 4 行.*物料编号.*批内/);
+  const old = [...$("material-list-issues").querySelectorAll("button")].find(btn => /第 7 行.*已建/.test(btn.textContent));
+  assert.ok(old);
+  click(old);
+  assert.equal(shell.doc.activeElement, text);
+  assert.equal(text.value.slice(text.selectionStart, text.selectionEnd), "OLD\t已建\t\t件");
+  assert.equal($("material-list-save").disabled, true);
+  await checkList(shell, materialText);
+  assert.match($("material-list-summary").textContent, /表头.*空行.*2 行通过/);
+  const table = id => [...$(id).querySelectorAll("tbody tr")].map(row => [...row.cells].map(c => c.textContent));
+  const expected = [["3","0007","合成零件","未填写","米"],["4","7","部件 B","图 1","件"]];
+  assert.deepEqual(table("material-list-table"), expected);
+  await checkList(shell, "0007\t合成零件\t未填写\t米\n0008\t合成零件\t“未填写”（原文）\t米");
+  assert.deepEqual(table("material-list-table").map(row => row[3]), ["“未填写”（原文）", "““未填写”（原文）”（原文）"]);
+  type(text, text.value + "缺列");
+  assert.equal($("material-list-save").disabled, true);
+  assert.equal($("material-list-table").querySelector("tbody tr"), null);
+  assert.deepEqual(host.writes(), []);
+  await checkList(shell, materialText);
+  click($("material-list-save")); await flush(12);
+  assert.equal(text.disabled, true);
+  assert.deepEqual(host.writes().map(call => call.method), ["transaction.preview"], $("error").textContent);
+  assert.deepEqual(Array.from(host.writes()[0].params.plan.operations, op => op.values.code), ["0007","7"]);
+  assert.equal(host.writes()[0].params.plan.operations[0].values.spec, null);
+  click(shell.navButton("settings")); await flush(6);
+  assert.deepEqual(table("pending-material-list"), expected);
+  assert.equal($("transaction-effects").textContent.split("\n").length, 2);
+  click($("transaction-submit")); await flush(12);
+  assert.deepEqual(host.writes().map(call => call.method), ["transaction.preview","transaction.submit"]);
+  assert.equal(host.getPending(), null);
+  assert.equal($("pending-material-list").hidden, true);
+  click(shell.navButton("projects")); await flush(6);
+  assert.equal($("terms-note").value, "暂不保存条款");
+  assert.equal($("terms-draft").value, "draft-synthetic");
+  assert.equal(text.value, "");
+  assert.equal($("record-save").disabled, false);
+  assert.equal($("record-form").hidden, false);
+  click(shell.navButton("delivery")); await flush();
+  assert.equal($("leave").hidden, false);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+test("单笔与清单互换、刷新、切换类别或记录及返回均保护原文，校验后可继续预览", async t => {
+  const host = catalogReadHost();
+  const shell = await openCatalog(t, host, false), { $, click, type } = shell;
+  selectValue(shell, "entity-select", "materials"); await flush(6);
+  type($("field-code"), "SINGLE");
+  click($("material-list-open")); await flush();
+  assert.equal($("leave").hidden, false);
+  click($("leave-cancel")); assert.equal($("field-code").value, "SINGLE");
+  click($("material-list-open")); click($("leave-confirm")); await flush(6);
+  assert.equal(shell.doc.activeElement, $("material-list-input"));
+  await checkList(shell, materialText);
+  const text = $("material-list-input"), original = text.value;
+  assert.equal($("material-list-save").disabled, true);
+  click($("settings-shortcut")); await flush(6);
+  click($("rules-configure")); await flush(10);
+  click(shell.navButton("projects")); await flush(6);
+  assert.equal(text.value, original);
+  assert.equal($("material-list-save").disabled, false);
+  for (const action of [() => click($("record-new")), () => click($("records-refresh")),
+    () => click($("record-list").querySelector("button")), () => selectValue(shell, "entity-select", "projects"),
+    () => click($("back")), () => click(shell.navButton("planning"))]) {
+    action(); await flush();
+    assert.equal($("leave").hidden, false);
+    shell.key("Escape"); await flush();
+    assert.equal(text.value, original);
+    assert.equal($("entity-select").value, "materials");
+    assert.equal($("material-list-save").disabled, false);
+  }
+  click($("record-new")); click($("leave-confirm")); await flush(8);
+  assert.equal(text.value, "");
+  assert.equal($("record-form").hidden, false);
+  assert.equal($("record-save").disabled, false);
+  assert.deepEqual(host.writes(), []);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+test("材料拒读撤下核对结果，恢复后仍须重新核对。预览放弃保留原文", async t => {
+  const host = catalogReadHost();
+  const shell = await openMaterialList(t, host), { $, click } = shell;
+  await checkList(shell, materialText);
+  const text = $("material-list-input"), original = text.value;
+  Object.assign(host.fault, {method:"data.query", table:"tbl_materials"});
+  click($("material-list-save")); await flush(10);
+  assert.deepEqual(host.writes(), []);
+  assert.equal(text.disabled, true);
+  assert.equal(text.value, original);
+  assert.equal($("material-list-table").textContent, "");
+  assert.equal($("record-list").textContent, "");
+  host.fault.method = "";
+  click($("terms-refresh-options")); await flush(10);
+  assert.equal(text.disabled, false);
+  assert.equal(text.value, original);
+  assert.equal($("material-list-save").disabled, true);
+  click($("material-list-check")); await flush(6);
+  click($("material-list-save")); await flush(10);
+  assert.equal(host.getPending().phase, "prepared");
+  click(shell.navButton("settings")); await flush();
+  click($("transaction-discard")); await flush(8);
+  click(shell.navButton("projects")); await flush();
+  assert.equal(text.value, original);
+  assert.equal(text.disabled, false);
+  assert.equal($("pending-material-list").textContent, "");
+  assert.equal(host.getPending(), null);
+  assert.deepEqual(host.writes().map(call => call.method), ["transaction.preview"]);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+for (const cancelled of [true, false]) test("" + (cancelled ? "原生取消" : "提交时并发重号明确拒绝") + "后只保留原请求，未保存原文可修正", async t => {
+  const host = catalogReadHost(cancelled ? {submit:"cancelled"} :
+    {submitError:"保存期间出现同号物料", submitErrorCode:"transaction.unique_violation"});
+  const shell = await openMaterialList(t, host), { $, click } = shell;
+  await checkList(shell, materialText);
+  const original = $("material-list-input").value;
+  click($("material-list-save")); await flush(10);
+  click(shell.navButton("settings")); await flush();
+  click($("transaction-submit")); await flush(10);
+  assert.equal(host.getPending().phase, "prepared");
+  assert.equal($("transaction-submit").disabled, !cancelled);
+  assert.equal($("pending-material-list").hidden, !cancelled);
+  assert.equal($("transaction-discard").disabled, false);
+  click($("transaction-discard")); await flush(8);
+  click(shell.navButton("projects")); await flush();
+  assert.equal($("material-list-input").value, original);
+  assert.equal($("material-list-input").disabled, false);
+  host.rows.get("materials").push({id:"newly-created", values:{code:"0007"}});
+  host.bump("materials");
+  click($("material-list-check")); await flush(8);
+  assert.match($("material-list-issues").textContent, /第 3 行.*已建/);
+  assert.equal($("material-list-save").disabled, true);
+  assert.deepEqual(host.writes().map(call => call.method), ["transaction.preview","transaction.submit"]);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+for (const saveList of [true,false]) test("" + (saveList ? "物料" : "条款") + "结果未知、回看历史被拒、原请求已应用后不把已存数据恢复为新草稿", async t => {
+  const host = catalogReadHost();
+  const shell = await openMaterialList(t, host), { $, click, type } = shell;
+  selectValue(shell, "terms-draft", "draft-synthetic"); await flush(6);
+  selectValue(shell, "terms-kind", "per_stage_basis");
+  type($("terms-b4"), "881");
+  type($("terms-note"), "核对条款");
+  await checkList(shell, materialText);
+  const text = $("material-list-input"), original = text.value;
+  click($(saveList ? "material-list-save" : "terms-save")); await flush(10);
+  click(shell.navButton("settings")); await flush();
+  click($("transaction-submit")); await flush(10);
+  assert.equal(host.getPending().phase, "submitted");
+  assert.equal($("transaction-submit").disabled, true);
+  assert.equal($("transaction-discard").disabled, true);
+  assert.equal($("pending-material-list").textContent, "");
+  click(shell.navButton("projects")); await flush();
+  Object.assign(host.fault, {method:"data.query",table:"tbl_packages"});
+  selectValue(shell, "terms-version", "standard_terms:history"); await flush(10);
+  assert.match($("record-read-warning").textContent, /不可用/);
+  assert.equal(text.value, original);
+  assert.equal($("terms-note").value, "核对条款");
+  host.markApplied();
+  click(shell.navButton("settings")); await flush();
+  click($("transaction-recover")); await flush(10);
+  assert.equal(host.getPending(), null);
+  assert.match($("error").textContent, /原请求已应用.*刷新失败/);
+  assert.equal(host.calls.findLast(m => m.method === "transaction.status").params.requestId, "original-request");
+  assert.equal($(saveList ? "material-list-save" : "terms-save").disabled, true);
+  host.fault.method = "";
+  click(shell.navButton("projects")); await flush();
+  click($("terms-refresh-options")); await flush(10);
+  assert.equal(text.value, saveList ? "" : original);
+  assert.equal($("terms-note").value, saveList ? "核对条款" : "");
+  if (saveList) {
+    assert.equal($("terms-draft").value, "draft-synthetic");
+    assert.equal($("terms-b4").value, "881");
+    assert.equal($("record-form").hidden, false);
+  } else assert.equal(text.disabled, false);
+  click(shell.navButton("planning")); await flush();
+  assert.equal($("leave").hidden, false);
+  assert.deepEqual(host.writes().map(call => call.method), ["transaction.preview","transaction.submit"]);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+test("单行清单冷开只能从同一请求刷新核对，核验期间和读取失败不展示旧计划", async t => {
+  const host = catalogReadHost();
+  const first = await openMaterialList(t, host);
+  await checkList(first, "0007\t仅一件\t\t米");
+  first.click(first.$("material-list-save")); await flush(10);
+  assert.deepEqual(Object.keys(host.getPending()).sort(), ["phase","previewRevision","requestId"]);
+  assert.ok(host.calls.filter(m => m.method === "storage.set").every(m => !JSON.stringify(m.params).includes("仅一件")));
+  let hold = false, release;
+  const cold = withShell(t, {respond: message => {
+    if (hold && message.method === "transaction.status")
+      return new Promise(resolve => { release = () => resolve(host.respond(message)); });
+    return host.respond(message);
+  }});
+  const { $, click } = cold;
+  await flush(8);
+  click(cold.navButton("settings")); await flush(6);
+  click($("rules-configure")); await flush(10);
+  assert.equal($("material-list-input").value, "");
+  assert.equal($("transaction-submit").disabled, true);
+  click($("transaction-refresh")); await flush(10);
+  assert.equal($("transaction-submit").disabled, false, $("error").textContent);
+  assert.match($("pending-material-list").textContent, /0007仅一件未填写米/);
+  hold = true;
+  click($("transaction-refresh")); await flush();
+  assert.equal($("pending-material-list").textContent, "");
+  assert.equal($("transaction-summary").textContent, "");
+  assert.equal($("transaction-effects").textContent, "");
+  assert.equal($("transaction-submit").disabled, true);
+  Object.assign(host.fault, {method:"data.query",table:"tbl_projects"});
+  release(); await flush(10);
+  assert.equal($("pending-material-list").textContent, "");
+  assert.equal($("transaction-submit").disabled, true);
+  assert.equal(host.getPending().requestId, "original-request");
+  assert.deepEqual(host.writes().map(m => [m.method,m.params.requestId]), [
+    ["transaction.preview",undefined],["transaction.preview","original-request"],
+  ]);
+  assert.deepEqual(cold.pageErrors, []);
+});

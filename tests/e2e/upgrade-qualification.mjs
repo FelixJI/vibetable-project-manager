@@ -8,6 +8,7 @@ import { awaitPreparedRequestId, runDeliveryFlow } from "./delivery-flow.mjs";
 import { runInvoiceFlow, seedInvoicePredecessor, assertQualificationPreserved } from "./invoice-flow.mjs";
 import { runOverviewFlow } from "./overview-flow.mjs";
 import { verifyLargeWorkspace } from "./large-workspace.mjs";
+import { exerciseBatch, prepareSingleRow, verifySavedList, verifyPendingList } from "./material-list-flow.mjs";
 import { runReportFlow, observeReportReceipts } from "./report-flow.mjs";
 import { modelObserver, verifyProjectRead } from "./model-scenarios.mjs";
 
@@ -24,6 +25,9 @@ export async function runUpgradeQualification({
   const stateFile = path.join(owner.runRoot, "qualification-seed.json");
   const large = process.env.PMVT_LARGE_WORKSPACE === "1" && input.profile === "overview"
     && (prefix === "qualification-fresh" || prefix === "qualification-fresh-cold");
+  const list = input.profile === "overview" && !large && (prefix === "qualification-fresh" || prefix === "qualification-fresh-cold");
+  const listTools = current => ({ page, frame, owner, settle, saveRecord, observed, expectation, confirmTransaction,
+    bindings: current.bindings, schema, rows });
   const largeRun = (current, saved) => verifyLargeWorkspace({ page, frame, owner,
     settle, saveRecord, observedReply, expectation, check, bindings:current.bindings, schema, rows }, saved);
   const schema = async tableId => { observeTable(tableId); return hostRead("schema.getTable", { tableId }); };
@@ -106,7 +110,8 @@ export async function runUpgradeQualification({
     return { requestId, plan: preview.plan, revision: preview.previewRevision };
   }
 
-  async function restoreMaterialEdit(original) {
+  async function restoreMaterialPreview(original) {
+    const label = list ? "material-list-preview-cold" : "catalog-preview-cold";
     const at = id => frame.locator("#" + id);
     const ready = () => frame.locator('#workspace[aria-busy="false"]').waitFor({ state: "attached" });
     await ready();
@@ -127,14 +132,22 @@ export async function runUpgradeQualification({
     assert.deepEqual(refreshed.plan, original.plan);
     assert.equal(await awaitPreparedRequestId(frame), original.requestId);
     const effects = await at("transaction-effects").textContent();
-    assert.ok(effects.split("\n").some(line => line.startsWith("update · ") && line.endsWith(" / " + original.plan.operations[0].recordId)));
+    if (list) {
+      assert.equal(refreshed.plan.operations.length, 1);
+      assert.equal(refreshed.plan.operations[0].kind, "create");
+      assert.equal(refreshed.plan.operations[0].entity, "materials");
+      assert.match(effects, /^insert · /m);
+      await verifyPendingList(frame);
+    } else {
+      assert.ok(effects.split("\n").some(line => line.startsWith("update · ") && line.endsWith(" / " + original.plan.operations[0].recordId)));
+    }
     await at("transaction-summary").scrollIntoViewIfNeeded();
-    await page.screenshot({ path: path.join(owner.runRoot, "catalog-preview-cold.png") });
+    await page.screenshot({ path: path.join(owner.runRoot, label + ".png") });
     await at("transaction-discard").click();
     await ready();
     assert.equal(await at("transaction-identity").textContent(), "");
     assert.equal(await at("transaction-submit").isDisabled(), true);
-    await expectation("catalog-preview-cold", { requestId: original.requestId, original: status.previewRevision,
+    await expectation(label, { requestId: original.requestId, original: status.previewRevision,
       refreshed: refreshed.previewRevision, samePlan: true, discarded: true });
     await frame.locator('[data-section="projects"]').click();
   }
@@ -166,7 +179,7 @@ export async function runUpgradeQualification({
     native("rules-approve", await expectation(prefix + "-rules", { kind: "rules", declaration }));
     await observed(reply => reply.result?.contract === "vibetable.plugin-transactions.v1"
       && reply.result.status === "configured" && reply.result.version === manifest.permissions.transactions.version, marker);
-    if (pendingMaterial) await restoreMaterialEdit(pendingMaterial);
+    if (pendingMaterial) await restoreMaterialPreview(pendingMaterial);
     await settle();
   }
   async function verifySchemas(manifest, state, previousBindings) {
@@ -271,9 +284,11 @@ export async function runUpgradeQualification({
     const extension = seed.userExtension;
     const manifest = input.candidate.manifest;
     const verifyEdit = prefix === "qualification-upgrade-cold" && input.profile === "overview";
+    const verifyList = list && cold;
     if (verifyEdit) assert.ok(seed.pendingMaterial?.requestId);
-    await rules(manifest, current.bindings, verifyEdit ? seed.pendingMaterial : undefined);
-    if (verifyEdit) {
+    if (verifyList) assert.ok(seed.pendingList?.requestId && seed.materialBatch?.requestId);
+    await rules(manifest, current.bindings, verifyEdit ? seed.pendingMaterial : verifyList ? seed.pendingList : undefined);
+    if (verifyEdit || verifyList) {
       const after = await capture({ materials: seed.oldBindings.materials }, seed.before);
       assert.deepEqual(after.materials, seed.before.materials, "Refreshing or discarding changed an original material");
     }
@@ -524,6 +539,9 @@ export async function runUpgradeQualification({
     if (prefix === "qualification-fresh-cold") {
       assert.equal(!!seed.large, large, "请用相同的 PMVT_LARGE_WORKSPACE 设置恢复全新工作区");
       if (large) await largeRun(seed.current, seed.large);
+      if (list) await check("冷重开核对 30 行实际物料、原值和回执，单行清单核验后放弃未写入", async () => {
+        await verifySavedList(listTools(seed.current), seed.materialBatch);
+      });
     }
   } else {
     await check("create an empty qualification workspace and install the exact prepared package", async () => {
@@ -570,6 +588,25 @@ export async function runUpgradeQualification({
       for (const [entity, table] of Object.entries(seed.before))
         if (entity !== "materials") assert.deepEqual(after[entity], table, "补录物料不能修改 " + entity);
       seed.before = after;
+    }
+    if (list) {
+      const tools = listTools(current);
+      await check("从表格粘贴清单，修正重号，放弃后复核，一笔新增 30 项并新建普通项目", async () => {
+        seed.materialBatch = await exerciseBatch(tools);
+        const after = await capture(seed.oldBindings, seed.before);
+        for (const [entity, table] of Object.entries(seed.before)) {
+          const known = new Set(table.rows.map(row => row.id));
+          const extra = entity === "materials" ? 30 : entity === "projects" ? 1 : 0;
+          assert.equal(after[entity].rows.length, table.rows.length + extra, entity);
+          assert.deepEqual(after[entity].fields, table.fields, entity);
+          assert.deepEqual(after[entity].rows.filter(row => known.has(row.id)), table.rows, entity);
+        }
+        seed.before = after;
+      });
+      await check("按原 ID 回看物料并保留一行清单的待确认请求供冷重开", async () => {
+        await verifySavedList(tools, seed.materialBatch);
+        seed.pendingList = await prepareSingleRow(tools);
+      });
     }
     if (upgrading && input.profile === "overview") {
       await check("预览已保存物料的改名，保留原请求供冷重开核对", async () => {

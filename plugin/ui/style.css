@@ -146,6 +146,30 @@ legend { padding-inline: 6px; font-weight: 650; }
 .record-list li + li { margin-top: 3px; }
 #record-fields [data-required]::after { content: " *"; color: var(--vt-plugin-danger); }
 #record-save { margin-top: var(--pmvt-gap); }
+.record-modes, #material-list .fields { margin-block: 0; }
+#material-list label { font-weight: 600; }
+#material-list-hint { margin-top: 4px; }
+#material-list-input {
+  display: block; width: 100%; max-width: 100%; min-height: 6em; padding: 8px 10px; margin-bottom: var(--pmvt-gap);
+  resize: vertical; overflow: auto; tab-size: 8; color: inherit; background: var(--vt-plugin-bg);
+  font: 14px/1.65 Consolas, "Microsoft YaHei UI", monospace;
+  border: 1px solid var(--vt-plugin-border); border-radius: var(--vt-plugin-radius);
+}
+#material-list-input:enabled:hover { border-color: var(--pmvt-action); }
+#material-list-input[aria-invalid="true"] { border-color: var(--vt-plugin-danger); }
+#material-list-input:disabled { background: var(--vt-plugin-surface); }
+#material-list-summary { flex: 1 1 13rem; font-size: 13px; }
+#material-list-issues {
+  padding: 4px; max-height: 32vh; list-style: none; overflow: auto; margin: var(--pmvt-gap) 0 0;
+  border-inline-start: 3px solid var(--vt-plugin-danger);
+}
+#material-list-issues button { width: 100%; text-align: start; font-size: 13px; border-color: transparent; }
+.material-grid { min-width: 29rem; table-layout: fixed; }
+.material-grid :is(th, td) { overflow-wrap: anywhere; white-space: pre-wrap; padding: 6px 8px; }
+.material-grid th:first-child { width: 4.2rem; }
+.material-grid th:last-child { width: 5.5rem; }
+.material-grid td:first-child { color: var(--vt-plugin-text-muted); }
+#material-list-table, #pending-material-list .table-scroll { max-block-size: min(43vh, 480px); }
 #record-feedback, #terms-feedback { font-size: 13px; }
 #record-feedback.notice-panel { border: 0; background: transparent; padding: 0; }
 .terms-groups { display: grid; gap: var(--pmvt-gap); }

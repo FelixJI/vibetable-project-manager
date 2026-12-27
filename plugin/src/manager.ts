@@ -1,3 +1,5 @@
+import { materialListEditor, pendingMaterialList } from "./material-list-panel.ts";
+import { isMaterialListPlan } from "./material-list.ts";
 import { pageRows } from "./page-rows.ts";
 import { documentLookup, type DocumentMatch } from "./document-lookup.ts";
 import { setOptions, type Choice } from "./select-options.ts";
@@ -13,7 +15,7 @@ import { caseReferenceScopeProblem, FOLLOWUP_SOURCE_ENTITIES } from "./followup-
 import { ExtensionSchemaChanged, readExtensionValues } from "./extension-reader.ts";
 import { startReports } from "./reports-panel.ts";
 import { pendingReportReview } from "./pending-report.ts";
-import type { ConfirmDiscard, Section } from "./panel-actions.ts";
+import type { ConfirmDiscard, FocusAfterConfirm, Section } from "./panel-actions.ts";
 import type { OverviewPreparation } from "./surface-lifecycle.ts";
 import { PluginCapabilityError, type JsonObject, type SurfaceCapabilities, type SurfaceModelStatus, type TransactionApplied, type TransactionPlan, type TransactionStatus } from "@vibetable/plugin-sdk";
 import { SAVE_ACTIONS, RecoveryPersistenceError, commitOutcome, describeCommitFailure, type CommitStage } from "./commit-outcome.ts";
@@ -91,9 +93,15 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     if (!label) return;
     return { label, keepOnSwitch: [...draftsInProgress].some(scope => scope !== "delivery") };
   }
-  function replace(scopes: readonly ("record" | "terms")[], origin: HTMLElement, action: () => void | Promise<void>): void {
+  function replace(scopes: readonly ("record" | "terms")[], origin: HTMLElement, action: () => void | Promise<void>, focus?: HTMLElement): void {
     if (busy || appBusy() || authority.pending || origin.matches(":disabled") || !$("leave").hidden) return;
-    const run = () => act(async () => {await action();for (const scope of scopes) setDirty(scope,false);});
+    const run = async (focusAfter?: FocusAfterConfirm) => {
+      const success = await act(async () => {await action();for (const scope of scopes) setDirty(scope,false);});
+      if (success && focus) {
+        if (focusAfter) focusAfter(focus); else focus.focus();
+      }
+      return success;
+    };
     if (scopes.some(scope => draftsInProgress.has(scope))) confirmDiscard(run,origin); else void run();
   }
   let termsConfirmValid = false;
@@ -168,7 +176,10 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
         <ul id="record-list" class="record-list" aria-label="已读取的资料"></ul>
       </aside>
       <div>
-        <div class="section-heading"><div><h3 id="record-heading">新建项目</h3><span id="record-selection" class="muted"></span></div><button id="record-new" type="button" data-help="在当前类别新建一条记录。已有输入时会先请你确认。">新建</button></div>
+        <div class="section-heading"><div><h3 id="record-heading">新建项目</h3><span id="record-selection" class="muted"></span></div>
+          <div class="fields record-modes"><button id="material-list-open" type="button" hidden>粘贴物料清单</button>
+          <button id="record-new" type="button" data-help="在当前类别新建一条记录。已有输入时会先请你确认。">新建</button></div></div>
+        <div id="material-list" hidden></div>
         <form id="record-form" aria-labelledby="record-heading" novalidate>
           <div id="record-fields" class="form-grid"></div>
           <p id="record-feedback" role="status" class="notice-panel"></p>
@@ -192,7 +203,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     <h2>工作区配置</h2>
     <div class="fields"><button id="model-create" data-help="由宿主配置插件所需的业务表，执行前可在宿主确认。" type="button">创建或更新表组</button><button id="model-map" type="button">映射已有表</button><button id="model-repair" data-help="依据绑定诊断重新匹配表和字段，修复后还需确认保存校验。" type="button">修复映射</button><button id="model-read" type="button">重新读取映射</button><button id="model-status" type="button">查询配置进度</button><button id="rules-configure" data-help="本次打开工作区后需要确认校验规则，确认后才可预览保存。" type="button">${SAVE_ACTIONS.configure}</button></div>
     <p id="model-summary" role="status" tabindex="-1"></p><ul id="model-diagnostics" hidden aria-label="绑定诊断"></ul><details><summary>配置详情</summary><p id="model-state"></p><div id="model-bindings" class="table-scroll"></div></details>
-    <details><summary>连接诊断</summary><ul id="diagnostics" aria-label="能力诊断"><li>打开设置页时检测宿主能力。</li></ul></details><h3>保存与恢复</h3><p id="transaction-state" tabindex="-1">没有待处理事务</p><p id="transaction-summary" role="status"></p><section id="pending-report" aria-label="待签发报表" hidden></section><div class="fields"><button id="transaction-submit" data-help="核对影响范围后提交当前预览。含删除操作时，宿主还会要求确认。" type="button" class="primary">${SAVE_ACTIONS.submit}</button><button id="transaction-recover" data-help="向宿主查询原请求的处理结果，不重复提交。" type="button">${SAVE_ACTIONS.recover}</button><button id="transaction-refresh" data-help="使用原请求重新核对预览，不会自动提交。" type="button">${SAVE_ACTIONS.refresh}</button><button id="transaction-discard" data-help="放弃待确认的预览，保留本次编辑内容。" type="button">${SAVE_ACTIONS.discard}</button></div><details><summary>事务详情</summary><p id="transaction-identity"></p><pre id="transaction-effects"></pre></details>
+    <details><summary>连接诊断</summary><ul id="diagnostics" aria-label="能力诊断"><li>打开设置页时检测宿主能力。</li></ul></details><h3>保存与恢复</h3><p id="transaction-state" tabindex="-1">没有待处理事务</p><p id="transaction-summary" role="status"></p><section id="pending-material-list" aria-label="待新增物料" hidden></section><section id="pending-report" aria-label="待签发报表" hidden></section><div class="fields"><button id="transaction-submit" data-help="核对影响范围后提交当前预览。含删除操作时，宿主还会要求确认。" type="button" class="primary">${SAVE_ACTIONS.submit}</button><button id="transaction-recover" data-help="向宿主查询原请求的处理结果，不重复提交。" type="button">${SAVE_ACTIONS.recover}</button><button id="transaction-refresh" data-help="使用原请求重新核对预览，不会自动提交。" type="button">${SAVE_ACTIONS.refresh}</button><button id="transaction-discard" data-help="放弃待确认的预览，保留本次编辑内容。" type="button">${SAVE_ACTIONS.discard}</button></div><details><summary>事务详情</summary><p id="transaction-identity"></p><pre id="transaction-effects"></pre></details>
     <h3>扩展字段</h3><p class="muted">选择工作区中的表和字段查看内容，编辑请返回宿主表格。</p><div class="fields"><button id="extension-describe" type="button">查看工作区表</button><select id="extension-table" aria-label="授权扩展表"></select><button id="extension-fields-load" type="button">选择字段</button><select id="extension-field" aria-label="授权扩展字段"></select><button id="extension-query" data-help="只读取已选字段，不会修改扩展表。" type="button">读取所选字段</button></div><div id="extension-pages" class="page-bar" hidden></div><div id="extension-result" class="detail"></div>`;
   const termsFields = document.querySelector<HTMLElement>("#project-manager > .form-grid")!;
   termsFields.className="terms-groups";
@@ -243,6 +254,8 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     $("workspace-read-state").textContent = "本窗口读取 · " + (paged ? "完整分页" : "普通模式");
     readToggle.textContent = paged ? "恢复普通模式" : "启用完整分页";
   };
+  const materials = materialListEditor($("material-list"), track("record"));
+  const materialReview = pendingMaterialList($("pending-material-list"));
   const reportReview = pendingReportReview($("pending-report"), availability);
   function termsWritable(): boolean {
     return termsReady && basisChoice.selectedIndex >= 0 &&
@@ -257,7 +270,12 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     invoicing.availability(busy);
     const pending = authority.pending !== null;
     const writable = authority.ready && !pending && !busy;
-    $<HTMLButtonElement>("record-save").disabled = !writable || !recordsReady;
+    $<HTMLButtonElement>("record-save").disabled = !writable || !recordsReady || materials.active;
+    const openList = $<HTMLButtonElement>("material-list-open");
+    openList.hidden = entity !== "materials" || materials.active;
+    openList.disabled = busy || pending || !recordSnapshot;
+    $("record-new").textContent = materials.active ? "返回单笔" : "新建";
+    materials.availability(recordsReady && !busy && !pending, writable);
     for (const id of ["terms-save", "terms-confirm"]) $<HTMLButtonElement>(id).disabled = !writable || !termsWritable() || (id === "terms-confirm" && (!termsConfirmValid || !termsFacts));
     $<HTMLButtonElement>("rules-configure").disabled = busy || authority.model?.status !== "completed" || authority.pending?.phase === "submitted";
     for (const id of ["model-create", "model-map", "records-refresh", "entity-select"]) $<HTMLButtonElement>(id).disabled = busy || pending;
@@ -269,6 +287,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     const preview = authority.ready && authority.pending?.phase === "prepared" && authority.preview?.requestId === authority.pending.requestId
       ? authority.preview : null;
     const review = reportReview.update(checkingTransaction ? null : preview);
+    materialReview(checkingTransaction ? null : preview);
     $<HTMLButtonElement>("transaction-submit").disabled = busy || !preview || !reportReview.canConfirm(preview);
     $<HTMLButtonElement>("transaction-recover").disabled = busy || !pending;
     $<HTMLButtonElement>("transaction-refresh").disabled = busy || authority.catalogPreviewBlocked || !authority.ready || authority.pending?.phase !== "prepared";
@@ -313,17 +332,19 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     // 只展示当前有效预览的影响，原请求被拒、放弃或已应用时不得保留上次内容。
     const operations = { insert: "新增", update: "更新", delete: "删除", archive: "归档", restore: "恢复" };
     const counts = new Map<string, number>();
-    if (authority.preview) {
-      const bindings = authority.preview.model.bindings;
+    const visible = authority.preview && isMaterialListPlan(authority.preview.plan)
+      ? checkingTransaction ? null : preview : authority.preview;
+    if (visible) {
+      const bindings = visible.model.bindings;
       const names = new Map(MODEL_DECLARATION.entities.map(entity => [bindings[entity.key]?.tableId, entity.label]));
-      for (const effect of authority.preview.effects) {
+      for (const effect of visible.effects) {
         const label = operations[effect.operation] + (names.get(effect.tableId) ?? effect.tableId);
         counts.set(label, (counts.get(label) ?? 0) + 1);
       }
     }
     const summary = [...counts].map(([label, count]) => `${label} ${count} 条`).join(" · ");
     if ($("transaction-summary").textContent !== summary) $("transaction-summary").textContent = summary;
-    const effects = authority.preview?.effects.map(effect => `${effect.operation} · ${effect.tableId} / ${effect.recordId}`).join("\n") ?? "";
+    const effects = visible?.effects.map(effect => `${effect.operation} · ${effect.tableId} / ${effect.recordId}`).join("\n") ?? "";
     if ($("transaction-effects").textContent !== effects) $("transaction-effects").textContent = effects;
   }
   /** 上次渲染诊断列表与绑定列表所用的模型对象。Authority 每次读取 / 配置 / 查询进度都返回新对象，从不原地改写 bindings；
@@ -416,6 +437,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     }
     const related = recordSnapshot.rows;
     recordsReady = false;
+    materials.close();
     selected = row;
     selectRecord();
     recordAttempted = false; touchedRecordFields.clear();
@@ -475,6 +497,11 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     recordsReady = true;
     recordFeedback(); availability();
   }
+  function showMaterialList(text = "") {
+    materials.open(text);
+    $("record-heading").textContent = "新增物料清单";
+    $("record-form").hidden = true;
+  }
   function recordValues(): JsonObject {
     const values: Record<string, import("@vibetable/plugin-sdk").JsonValue> = {};
     for (const field of editableFields(entity)) {
@@ -508,6 +535,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     else input.value = "";
   }
   function hideRecord(): void {
+    if (materials.active) materials.invalidate("原文已保留，重新读取资料后请再核对。");
     const relations = new Map<string, string>(editableFields(entity).flatMap(field => field.relation
       ? [[`field-${field.key}`, field.relation.entity] as const] : []));
     if (!retainedRecord && recordSnapshot && draftsInProgress.has("record"))
@@ -676,7 +704,9 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       return { row, label, searchText: label.toLowerCase() };
     });
     filterRecords(!search.value && index > 0 ? index : 0);
+    const materialText = recover && materials.active && next === "materials" ? materials.input.value : undefined;
     renderRecord(rows[index], details);
+    if (materialText !== undefined) showMaterialList(materialText);
     if (retained) {
       retained.restore(recordFields(), !!resume);
       for (const input of recordFields()) trackEdit(input);
@@ -720,6 +750,14 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
   async function prepare(plan: TransactionPlan, after: NonNullable<typeof afterApplied>): Promise<void> {
     try { await authority.prepare(plan); }
     catch (error) {
+      if (error instanceof PendingCatalogError) {
+        if (authority.pending && isMaterialListPlan(plan)) afterApplied = after;
+        revokeCatalog(error.cause);
+        throw error;
+      }
+      if (isMaterialListPlan(plan) && error instanceof PluginCapabilityError &&
+          ["plugin_message_too_large","transaction.budget_exceeded"].includes(error.code))
+        throw new Error("宿主预览超出容量限制。整份消息最多 1 MiB，请精简后重新核对。未拆分或提交。");
       // 预览阶段目录内的拒绝码（如来源已被修改）翻译成可操作提示；其余错误原样报告，不猜测。
       if (commitOutcome(error) === "unknown") throw error;
       throw new Error(describeCommitFailure(error, "preview", null).message);
@@ -936,6 +974,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
   }
   function refreshSavedRecords(): Promise<void> {
     retainedRecord = undefined;
+    materials.close();
     setDirty("record", false);
     // 即使联合刷新仅在条款侧失败，也不能重新选中写入前的记录。
     recordProblem = "资料已保存，请重新读取列表。";
@@ -956,6 +995,37 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
           throw new Error(`${field.label}已不可用，请刷新资料并重新选择。`);
       }
       await prepare(catalogPlan(entity,values,selected), refreshSavedRecords);
+    });
+  };
+  $("material-list-open").onclick = () => {
+    if (entity !== "materials" || materials.active) return;
+    replace(["record"], $("material-list-open"), () => {
+      renderRecord();
+      showMaterialList();
+    }, materials.input);
+  };
+  materials.check.onclick = async () => {
+    if (materials.check.disabled) return;
+    const done = await act(async () => {
+      materials.invalidate("正在核对工作区已有物料…");
+      try {
+        const {rows} = await readCatalog(readWorkspace(authority, ["materials"]));
+        materials.review(rows.materials);
+      } catch (error) {
+        materials.invalidate("核对未完成，原文已保留。请排除读取问题后再核对。");
+        throw error;
+      }
+    });
+    if (done) materials.summary.focus();
+  };
+  materials.save.onclick = () => {
+    if (materials.save.disabled) return;
+    void act(async () => {
+      try { await prepare(materials.plan(), refreshSavedRecords); }
+      catch (error) {
+        materials.invalidate("原文已保留，请处理提示后重新核对。");
+        throw error;
+      }
     });
   };
   $("record-save").onclick=saveRecord;
@@ -1098,6 +1168,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     try { result = await reviewTransition(() => authority.submit()); }
     catch (error) {
       if (await appliedWithCleanupFailure(error)) return;
+      if (error instanceof PendingCatalogError) { revokeCatalog(error.cause); throw error; }
       throw new Error(commitFailure(error, "submit"));
     }
     if (result) return finishApplied("保存已应用。", result);
@@ -1107,7 +1178,11 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     const retryWriteback = authority.pending?.phase === "submitted";
     let result: TransactionStatus | null;
     try { result = await reviewTransition(() => authority.recover()); }
-    catch (error) { if (await appliedWithCleanupFailure(error)) return; throw error; }
+    catch (error) {
+      if (await appliedWithCleanupFailure(error)) return;
+      if (error instanceof PendingCatalogError) revokeCatalog(error.cause);
+      throw error;
+    }
     if (result?.status === "applied") return finishApplied("原请求已应用。", result);
     // 写回重试成功（宿主对同一请求确认 prepared + 本会话未写入证据）：同一预览已恢复，可显式放弃或再次确认；不会自行重提。
     if (retryWriteback && authority.pending?.phase === "prepared") report(authority.preview ? "宿主确认原请求未提交；已恢复同一预览，可显式放弃或再次确认。没有自动提交。" : "宿主确认原请求未提交；预览已失效，可显式放弃后重新预览。没有自动提交。");
@@ -1338,6 +1413,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
         }
         if (clearRecord && recordSnapshot) renderRecord();
         else if (clearRecord) {
+          materials.close();
           retainedRecord = undefined;
           recordFields().forEach(input => clearControl(input));
         }

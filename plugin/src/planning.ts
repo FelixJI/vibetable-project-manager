@@ -1,4 +1,5 @@
 import { setOptions } from "./select-options.ts";
+import { materialPicker } from "./material-picker.ts";
 import type { Act, ConfirmDiscard, Prepare } from "./panel-actions.ts";
 import type { TransactionOperation, TransactionPlan } from "@vibetable/plugin-sdk";
 import type { Authority, AuthorityRow } from "./authority.ts";
@@ -61,6 +62,7 @@ export function startPlanning(panel: HTMLElement, authority: Authority,
   const editor = () => ["delivery", "invoice"].includes(view()) ? "schedule" : view();
   const feedback = node("planning-feedback");
   const fields = node<HTMLFieldSetElement>("planning-fields");
+  const sourceMaterial = materialPicker(node("source-material"), "请选择物料");
   let data: PlanningRows = {};
   let loaded = false, busy = false, dirty = false, revokedDraft = false, readSequence = 0;
   const inputs = draftInputs(panel);
@@ -131,6 +133,7 @@ export function startPlanning(panel: HTMLElement, authority: Authority,
     node<HTMLInputElement>("schedule-code").readOnly = !!value("schedule-series");
     node<HTMLInputElement>("source-code").readOnly = !!value("source-draft");
     field("source-material").disabled = !!value("source-draft");
+    sourceMaterial.disable(field("source-material").disabled);
     if (editor() === "batch") batchPreview();
   }
   function mark(on = true) { dirty = on; changed(on); availability(); }
@@ -195,7 +198,7 @@ export function startPlanning(panel: HTMLElement, authority: Authority,
   }
   function selectDraft() {
     const draft = inPackage("package_materials").find(r => r.id === value("source-draft"));
-    set("source-code", draft ? draftName(draft) : ""); set("source-material", String(draft?.values.material ?? ""));
+    set("source-code", draft ? draftName(draft) : ""); sourceMaterial.setValue(String(draft?.values.material ?? ""));
     set("source-quantity", String(draft?.values.quantity ?? "")); set("source-note", String(draft?.values.note ?? ""));
     const price = rows("price_versions").find(p => p.id === draft?.values.price_version);
     inputs.prefillChoice("source-currency", String(price?.values.currency ?? "")); priceOptions(); set("source-price", price?.id ?? "");
@@ -327,7 +330,7 @@ export function startPlanning(panel: HTMLElement, authority: Authority,
         options("quota-existing", "新建方案", rows("quota_schemes"), quotaName);
         options("quota-material", "请选择物料", rows("materials")); quotaSelected(); break;
       case "source": {
-        options("source-material", "请选择物料", rows("materials"));
+        sourceMaterial.setRows(rows("materials"), "");
         options("source-draft", "直接确认", inPackage("package_materials"), draftName);
         selectDraft();
         const body = table("source-list");
@@ -357,6 +360,7 @@ export function startPlanning(panel: HTMLElement, authority: Authority,
     }
   }
   function clear() {
+    sourceMaterial.reset();
     for (const input of panel.querySelectorAll<HTMLInputElement>("[data-editor]:not([data-editor=simulation]) input")) {
       if (input.type === "checkbox") input.checked = false; else input.value = "";
     }
@@ -373,7 +377,7 @@ export function startPlanning(panel: HTMLElement, authority: Authority,
     for (const section of fields.querySelectorAll<HTMLElement>("[data-editor]:not([data-editor=simulation])")) {
       // 明细中的新行和拆分值已由用户加入，按行保留。只有固定表头需要区分手填与回填。
       for (const form of section.querySelectorAll<HTMLElement>(".form-grid, .fields:not([data-split-editor])")) inputs.removePrefills(form);
-      for (const select of section.querySelectorAll("select:not(#source-currency,#batch-unit)")) select.replaceChildren();
+      for (const select of section.querySelectorAll("select:not(#source-currency,#batch-unit,#source-material)")) select.replaceChildren();
       for (const body of section.querySelectorAll("tbody")) {
         if (dirty && !section.hidden && body.id === "schedule-lines") {
           for (const tr of body.rows) {
@@ -393,6 +397,7 @@ export function startPlanning(panel: HTMLElement, authority: Authority,
         } else body.replaceChildren();
       }
     }
+    sourceMaterial.setRows([], "");
     for (const id of ["suggestion-batches", "schedule-capacity", "source-unit", "batch-preview"]) node(id).replaceChildren();
     node("batch-history").hidden = true;
     if (!dirty) { quotaLines = []; schedule = []; }
@@ -553,7 +558,7 @@ export function startPlanning(panel: HTMLElement, authority: Authority,
     if (!record || !id) return;
     if (entity === "column_batches" || entity === "batch_quota_uses") { set("batch-edit", String(record.values.batch ?? id)); selectBatch(); }
     if (entity === "quota_items" || entity === "quota_schemes") { set("quota-existing", String(record.values.scheme ?? id)); quotaSelected(); }
-    if (entity === "obligations") { set("source-material", String(record.values.material)); sourceUnit(); }
+    if (entity === "obligations") { sourceMaterial.setValue(String(record.values.material)); sourceUnit(); }
     if (entity === "package_materials") { set("source-draft", id); selectDraft(); }
     if (entity === "obligation_exceptions") {
       set("exception-batch", String(record.values.column_batch)); set("exception-material", String(record.values.material)); exceptionSources();

@@ -9,6 +9,7 @@ import type { Act, ConfirmDiscard, Prepare } from "./panel-actions.ts";
 import { byId, groupBy, groupByOrder } from "./domain/indexes.ts";
 import { pageRows } from "./page-rows.ts";
 import { setOptions, type Choice } from "./select-options.ts";
+import { materialPicker } from "./material-picker.ts";
 import { CURRENCIES, DomainError, QUANTITY_MAX_SCALE } from "./domain/rules.ts";
 import { compareDecimal, parseDecimal } from "./domain/decimal.ts";
 import type { Authority, AuthorityRow } from "./authority.ts";
@@ -41,6 +42,7 @@ export function startDelivery(panel: HTMLElement, authority: Authority,
   const value = (id: string) => field(id).value;
   const feedback = node("delivery-feedback");
   const fields = node<HTMLFieldSetElement>("delivery-fields");
+  const lineMaterial = materialPicker(node("line-material"), "请选择物料");
   const PURPOSES = [["normal", "正常"], ["gift", "赠品"], ["afterSales", "免费售后"], ["repairRecycle", "返修回收"], ["salesReturn", "销售退回"]] as const;
   interface EditSource { recordId?: string; obligation: string; planItem: string; columnBatch: string; instructionSource: string; quantity: string }
   interface EditLine {
@@ -563,7 +565,7 @@ export function startDelivery(panel: HTMLElement, authority: Authority,
     // 包件变化时，保留尚未加入行的有效物料和量价选择。
     // 已应用草稿重读后，未加入行的量价仍需配合原用途、币种和计价口径。宿主引用须重新选择。
     const keepFormat = dirty || (editingDraft && unaddedLineFields.some(id => inputs.entered(field(id))));
-    options("line-material", "请选择物料", rows("materials").map(m => [m.id, nameFor(m)]), dirty ? value("line-material") : "");
+    lineMaterial.setRows(rows("materials"), dirty ? value("line-material") : "");
     options("line-purpose", "请选择用途", PURPOSES, keepFormat ? value("line-purpose") : "normal");
     purposeFields();
     // 币种/价税口径有自然默认值：不提供与真实选项重名的空值占位，避免按 label 选择时落入空币种被拒。
@@ -1129,7 +1131,8 @@ export function startDelivery(panel: HTMLElement, authority: Authority,
       node(id).replaceChildren();
     node("delivery-empty").hidden = node("delivery-pages").hidden = node("delivery-registration-preview").hidden = true;
     options("delivery-package", "请选择包件", []);
-    for (const id of ["line-material", "line-original", "source-obligation-filter", "source-plan-filter", "source-batch-filter", "source-instruction-filter"])
+    lineMaterial.setRows([], "");
+    for (const id of ["line-original", "source-obligation-filter", "source-plan-filter", "source-batch-filter", "source-instruction-filter"])
       node(id).replaceChildren();
     // 两张表用当前明细行号对照，不把原单的量价或来源引用用作草稿。
     const body = table("delivery-lines"), sources = table("source-lines");
@@ -1379,7 +1382,8 @@ export function startDelivery(panel: HTMLElement, authority: Authority,
     node("delivery-registration-preview").hidden = true;
     node("delivery-registration-preview-lines").replaceChildren();
     removedLineIds.clear(); removedSourceIds.clear();
-    for (const id of ["document-no", "line-material", "line-original", ...unaddedFields])
+    lineMaterial.reset();
+    for (const id of ["document-no", "line-original", ...unaddedFields])
       field(id).value = "";
     if (!keepFormat) {
       field("line-purpose").value = "normal";

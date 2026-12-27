@@ -3,6 +3,7 @@ import { isMaterialListPlan } from "./material-list.ts";
 import { pageRows } from "./page-rows.ts";
 import { documentLookup, type DocumentMatch } from "./document-lookup.ts";
 import { setOptions, type Choice } from "./select-options.ts";
+import { bindSearchInput, describeMaterial } from "./material-picker.ts";
 import { controlValue, PendingCatalogError, recordSources, retainCatalogInput, termsSources } from "./catalog-read.ts";
 import { failedWorkspaceCollections, sameProjection, setWorkspacePaging, workspacePaging, readLinkedWorkspace, workspaceSourcesChanged, readWorkspace, type OverviewWorkspaceSnapshot } from "./workspace.ts";
 import { byId } from "./domain/indexes.ts";
@@ -451,7 +452,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     const required = requiredFields(entity);
     const mode = !row ? "新建" : IMMUTABLE_ENTITIES.includes(entity) ? "查看" : "查看 / 编辑";
     $("record-heading").textContent = mode + definition.label;
-    $("record-selection").textContent = row ? labelFor(row) : "";
+    $("record-selection").textContent = row ? (entity === "materials" ? describeMaterial(row).label : labelFor(row)) : "";
     $("record-fields").replaceChildren();
     for (const field of editableFields(entity)) {
       const wrapper = document.createElement("label"), caption = document.createElement("span");
@@ -549,7 +550,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     recordSnapshot = undefined;
     recordsReady = false;
     selected = undefined;
-    records = [];
+    records = visibleMatches = [];
     list.replaceChildren();
     $("record-pages").replaceChildren();
     $("record-pages").hidden = true;
@@ -658,7 +659,14 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
   const recordPageSize = 50;
   const search = $<HTMLInputElement>("record-search");
   const list = $("record-list");
+  let visibleMatches = records;
   function selectRecord(): void {
+    const filtered = !!search.value.trim();
+    const count = !records.length ? "尚无记录，可从“新建”开始。"
+      : !visibleMatches.length ? "没有匹配的资料，请更换关键词。"
+      : filtered ? `匹配 ${visibleMatches.length} 条，共 ${records.length} 条` : `共 ${records.length} 条`;
+    const outside = entity === "materials" && filtered && selected && !visibleMatches.some(item => item.row.id === selected?.id);
+    $("record-count").textContent = outside ? count + " 当前所选物料不匹配筛选。" : count;
     for (const control of list.querySelectorAll("button")) {
       if (selected && control.dataset.record === selected.id) control.setAttribute("aria-current", "true");
       else control.removeAttribute("aria-current");
@@ -668,9 +676,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     if (!recordSnapshot) return;
     const term = search.value.trim().toLowerCase();
     const matches = term ? records.filter(item => item.searchText.includes(term)) : records;
-    $("record-count").textContent = !records.length ? "尚无记录，可从“新建”开始。"
-      : !matches.length ? "没有匹配的资料，请更换关键词。"
-      : term ? `匹配 ${matches.length} 条，共 ${records.length} 条` : `共 ${records.length} 条`;
+    visibleMatches = matches;
     pageRows($("record-pages"), "资料列表", matches, visible => {
       const fragment = document.createDocumentFragment();
       for (const { row, label } of visible) {
@@ -691,7 +697,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       selectRecord();
     }, undefined, { size: recordPageSize, initialIndex });
   }
-  search.oninput = () => filterRecords();
+  bindSearchInput(search, () => filterRecords());
 
   function renderRecords(snapshot: OverviewWorkspaceSnapshot, next: string, keepId?: string, recover = false): void {
     // 先校验即将保留的详情。无效编号或多重合同不能只替换列表，留下旧详情和旧候选。
@@ -705,7 +711,9 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     if (entity !== next) search.value = "";
     entity = next;
     $<HTMLSelectElement>("entity-select").value = next;
+    search.placeholder = next === "materials" ? "输入编号、名称或规格图号" : "输入编码或名称";
     records = rows.map(row => {
+      if (next === "materials") return { row, ...describeMaterial(row) };
       const label = labelFor(row);
       return { row, label, searchText: label.toLowerCase() };
     });

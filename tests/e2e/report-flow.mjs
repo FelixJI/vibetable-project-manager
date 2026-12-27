@@ -5,6 +5,8 @@ import { gunzipSync } from "node:zlib";
 import { assertDraftMode, checkRegistrationDraftExit, awaitPreparedRequestId, logicalRows, physicalFields } from "./delivery-flow.mjs";
 import { checkBusinessPreview, verifySpecialPreview } from "./business-preview.mjs";
 
+import { checkMaterialSelection } from "./material-selection.mjs";
+
 const CUTOFF = "2026-12-31";
 const START = "2026-12-25";
 const END = "2027-01-03";
@@ -53,6 +55,7 @@ const json = async file => JSON.parse((await fs.readFile(file, "utf8")).replace(
 export async function runReportFlow({
   page, frame, owner, workspace, bindings, hostRead, observeTable, check, saveRecord, confirmTransaction,
   native, expectation, settle, observed, captureBusiness, verifyInvoiceRounding = false, verifyOriginalRetention = false, verifyDeliveryDraft = false, verifyCatalogReferences = false, verifyBudgetRollover = false,
+  verifyMaterialSearch = false,
 }) {
   assert.match(owner.runId, /^[a-f0-9]{32}$/);
   assert.equal(path.resolve(owner.runRoot), path.resolve(import.meta.dirname, "../../.ai-flow/runtime/e2e", owner.runId));
@@ -62,6 +65,9 @@ export async function runReportFlow({
   assert.ok(hot || owner.phase === "qualification-reports-cold");
   const checkpoint = path.join(owner.runRoot, "reports-seed.json");
   const at = id => frame.locator("#" + id), shapes = {}, ids = {}, generated = [], saveReceipts = [];
+
+  const materialSearch = checkMaterialSelection({page, frame, owner, expectation, settle, ids});
+  const pick = (id, stage) => verifyMaterialSearch ? materialSearch.pick(id, stage) : at(id).selectOption(ids.material);
 
   async function rows(entity) {
     const binding = bindings[entity];
@@ -154,8 +160,8 @@ export async function runReportFlow({
     await at(kind === "register" ? "actual-date" : "document-date").fill(date);
   }
 
-  async function deliveryLine(quantity) {
-    await at("line-material").selectOption(ids.material);
+  async function deliveryLine(quantity, stage) {
+    await pick("line-material", stage);
     await at("line-purpose").selectOption("normal");
     await at("line-currency").selectOption("CNY");
     await at("line-tax").selectOption("exclusive");
@@ -291,10 +297,11 @@ export async function runReportFlow({
     ids.address = await newMaster("addresses", "label", { party: ids.customer, label: "QA7-ADDR", region: "合成区",
       detail: "合成地址", contact: "合成收货人", phone: "000-0000" });
     ids.material = await newMaster("materials", "code", { code: "QA7-A", name: "合成配件", spec: "合成图号", unit: "件" });
+    if (verifyMaterialSearch) await materialSearch.catalog("catalog-hot");
     await saveRecord("customer_material_codes", { party: ids.customer, agreement: ids.agreement, material: ids.material, code: "QA7-MAPPED" });
 
     await planning("source");
-    await at("source-material").selectOption(ids.material);
+    await pick("source-material", "planning");
     await at("source-currency").selectOption("CNY");
     await after("source-", { code: "QA7-OBL", quantity: "20", note: "合成义务" });
     ids.obligation = (await commit("source-confirm")).newIds.obligations.obligation;
@@ -321,7 +328,7 @@ export async function runReportFlow({
     ids.plan = plan.delivery_plan_items.item_0;
 
     await deliveryEditor("instruction", "QA7-INS", "2026-12-30");
-    await deliveryLine("6");
+    await deliveryLine("6", "instruction");
     await at("source-obligation-filter").selectOption(ids.obligation);
     await at("source-plan-filter").selectOption(ids.plan);
     await at("source-quantity-filter").fill("6");
@@ -417,7 +424,7 @@ export async function runReportFlow({
       assert.match(issued.date, /^2026-12-30(?: 00:00:00\.000Z)?$/);
     }
     await deliveryEditor("register", "QA7-ACTUAL", CUTOFF);
-    await deliveryLine("3");
+    await deliveryLine("3", "delivery");
     await at("source-obligation-filter").selectOption(ids.obligation);
     await at("source-instruction-filter").selectOption("dls_" + source.id);
     await at("source-quantity-filter").fill("3");
@@ -463,7 +470,7 @@ export async function runReportFlow({
     if (verifyCatalogReferences) await checkMergedCustomerCode();
     await invoiceHead("requests", "QA7-REQUEST");
     await at("invoice-customer").fill("QA7-CLIENT");
-    await at("invoice-line-material").selectOption(ids.material);
+    await pick("invoice-line-material", "request");
     await at("invoice-line-basis").selectOption("quantity");
     await after("invoice-line-", { name: "合成通知明细", unit: "件", quantity: "1", price: "10", rate: "0" });
     assert.equal(await at("invoice-line-customer").inputValue(), "QA7-MAPPED");
@@ -495,7 +502,7 @@ export async function runReportFlow({
     await invoiceHead("actual", "QA7-INVOICE");
     await at("invoice-convention").selectOption("magnitude");
     await after("invoice-line-", { name: "合成票面", unit: "件", spec: "合成票面规格", quantity: "1", price: "10", rate: "0", net: "10", "tax-amount": "0", gross: "10" });
-    await at("invoice-line-material").selectOption(ids.material);
+    await pick("invoice-line-material", "invoice");
     await at("invoice-line-add").click();
     await commit("invoice-save", false);
     assert.ok((await find("actual_invoices", row => row.invoice_no === "QA7-INVOICE")).id);
@@ -859,6 +866,10 @@ export async function runReportFlow({
     assert.notEqual(seed.startedAtUtc, owner.startedAtUtc, "Report reopen requires another real Host");
     assert.deepEqual(seed.bindings, bindings);
     Object.assign(ids, seed.ids);
+    if (verifyMaterialSearch) await check("冷开按图号找回同一条物料，筛选未写入", async () => {
+      await materialSearch.catalog("catalog-cold");
+      assert.deepEqual(await captureBusiness(), seed.business);
+    });
     if (verifyDeliveryDraft) await check("冷重开按真实交付草稿类型继续编辑，取消保留手填日期，放弃可新建指令", async () => {
       const before = await captureBusiness();
       const draft = await find("delivery_documents", row => row.id === ids.deliveryDraft);

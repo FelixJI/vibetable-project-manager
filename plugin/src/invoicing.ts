@@ -1,6 +1,7 @@
 import { byId, groupBy } from "./domain/indexes.ts";
 import { pageRows } from "./page-rows.ts";
 import { setOptions, type Choice } from "./select-options.ts";
+import { materialPicker } from "./material-picker.ts";
 import type { Act, ConfirmDiscard, FocusAfterConfirm, Prepare } from "./panel-actions.ts";
 import type { Authority } from "./authority.ts";
 import { draftInputs, withdrawnDraft } from "./panel-actions.ts";
@@ -47,6 +48,7 @@ export function startInvoicing(panel: HTMLElement, authority: Authority, act: Ac
   const node = <T extends HTMLElement>(id: string) => panel.querySelector<T>("#" + id)!;
   const field = (id: string) => node<HTMLInputElement | HTMLSelectElement>(id);
   const value = (id: string) => field(id).value;
+  const lineMaterial = materialPicker(node("invoice-line-material"), "未映射");
   let data: InvoiceRows = {}, facts: InvoiceFacts = emptyInvoiceFacts(), loaded = false, busy = false, dirty = false, selected = "", selectedActualLine = "", editing = "", counter = 0;
   type EditLine = {
     key: string;
@@ -79,7 +81,7 @@ export function startInvoicing(panel: HTMLElement, authority: Authority, act: Ac
   function enteredLineFields() {
     const values = new Map<string, string>();
     if (sourceOnly) return values;
-    for (const input of node("invoice-line-fields").querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select:not(#invoice-line-material)")) {
+    for (const input of node("invoice-line-fields").querySelectorAll<HTMLInputElement | HTMLSelectElement>("input:not(#invoice-line-material-search), select:not(#invoice-line-material)")) {
       // 金额型与数量型共用控件。隐藏的三金额不是数量型申请行的手填金额。
       if (input.closest("label[hidden]")) continue;
       const entered = inputs.entered(input);
@@ -199,6 +201,7 @@ export function startInvoicing(panel: HTMLElement, authority: Authority, act: Ac
   function clear() {
     if (revokedDraft) message(loaded ? "" : withdrawalReason, !loaded);
     inputs.reset();
+    lineMaterial.reset();
     revokedDraft = false;
     lines = [];
     picked = "";
@@ -209,7 +212,7 @@ export function startInvoicing(panel: HTMLElement, authority: Authority, act: Ac
     lineCustomerAuto = false;
     // 合同、包件和币种作为下一份新单的录入上下文保留。
     for (const id of ["invoice-number", "invoice-code", "invoice-date", "invoice-customer", "invoice-evidence", "invoice-original",
-      "invoice-line-name", "invoice-line-unit", "invoice-line-quantity", "invoice-line-price", "invoice-line-rate", "invoice-line-customer", "invoice-line-inclusive", "invoice-line-spec", "invoice-line-net", "invoice-line-tax-amount", "invoice-line-gross", "invoice-line-material", "invoice-line-kind",
+      "invoice-line-name", "invoice-line-unit", "invoice-line-quantity", "invoice-line-price", "invoice-line-rate", "invoice-line-customer", "invoice-line-inclusive", "invoice-line-spec", "invoice-line-net", "invoice-line-tax-amount", "invoice-line-gross", "invoice-line-kind",
       "invoice-source-target", "invoice-source-obligation", "invoice-source-quantity"])
       field(id).value = "";
     field("invoice-line-tax").value = "exclusive";
@@ -261,7 +264,7 @@ export function startInvoicing(panel: HTMLElement, authority: Authority, act: Ac
     const choices = (key: string): Choice[] => rows(key).map(row => [row.id, name(key, row.id)]);
     options("invoice-agreement", choices("agreements"), "合同未知");
     options("invoice-package", choices("packages"), "不指定包件");
-    options("invoice-line-material", choices("materials"), "未映射");
+    lineMaterial.setRows(rows("materials"));
     const blue = new Map(facts.invoices.filter(invoice => invoice.direction === "blue").map(invoice => [invoice.id, invoice]));
     options("invoice-original", [...blue.values()].map(invoice => [invoice.id, invoice.invoiceNo]), "原蓝未齐");
     blueAnchors = [];
@@ -287,7 +290,7 @@ export function startInvoicing(panel: HTMLElement, authority: Authority, act: Ac
     const current = enteredLineFields();
     inputs.removePrefills(panel);
     // 尚未更新到行上的输入独立保留，不覆盖下方已加入的行。
-    for (const input of node("invoice-line-fields").querySelectorAll("input"))
+    for (const input of node("invoice-line-fields").querySelectorAll<HTMLInputElement>("input:not(#invoice-line-material-search)"))
       input.value = current.get(input.id) ?? "";
     node("invoice-editor-title").textContent = dirty ? "未核对的编辑内容" : "开票申请";
     sourceLabels = new WeakMap();
@@ -919,10 +922,10 @@ export function startInvoicing(panel: HTMLElement, authority: Authority, act: Ac
     node("invoice-line-update").hidden = sourceOnly || !picked;
   }
   function lineInputValues() {
-    return Array.from(node("invoice-line-fields").querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select"), input => input.value);
+    return Array.from(node("invoice-line-fields").querySelectorAll<HTMLInputElement | HTMLSelectElement>("input:not(#invoice-line-material-search), select"), input => input.value);
   }
   function lineInputIndex(id: string) {
-    return Array.from(node("invoice-line-fields").querySelectorAll("input, select")).indexOf(field(id));
+    return Array.from(node("invoice-line-fields").querySelectorAll("input:not(#invoice-line-material-search), select")).indexOf(field(id));
   }
   function lineInputsChanged(except?: string) {
     const skip = except ? lineInputIndex(except) : -1;
@@ -1087,7 +1090,7 @@ export function startInvoicing(panel: HTMLElement, authority: Authority, act: Ac
     const line = lines.find(l => l.key === key)!;
     lineCustomerAuto = line.autoCode;
     const r = line.request, a = line.actual;
-    field("invoice-line-material").value = (a?.materialId ?? r?.materialId)?.slice(4) ?? "";
+    lineMaterial.setValue((a?.materialId ?? r?.materialId)?.slice(4) ?? "");
     const entered = editedLines.get(line);
     inputs.prefillText("invoice-line-name", a?.faceName ?? r?.materialName ?? "", entered);
     inputs.prefillText("invoice-line-unit", a?.faceUnit ?? r?.materialUnit ?? "", entered);

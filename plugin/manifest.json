@@ -1,7 +1,7 @@
 {
   "$schema": "vibetable.plugin-manifest.v2",
   "pluginId": "pmvt.project-manager",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "displayName": {
     "zh-CN": "项目履约管理"
   },

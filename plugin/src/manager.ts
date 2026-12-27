@@ -14,6 +14,7 @@ import { startOverview, type Locate, type OverviewEntry } from "./overview-panel
 import { caseReferenceScopeProblem, FOLLOWUP_SOURCE_ENTITIES } from "./followup-writes.ts";
 import { ExtensionSchemaChanged, readExtensionValues } from "./extension-reader.ts";
 import { startReports } from "./reports-panel.ts";
+import { pendingCatalogReview } from "./catalog-review.ts";
 import { pendingReportReview } from "./pending-report.ts";
 import type { ConfirmDiscard, FocusAfterConfirm, Section } from "./panel-actions.ts";
 import type { OverviewPreparation } from "./surface-lifecycle.ts";
@@ -244,6 +245,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
   const reports = startReports($("reports"), authority, act, prepare, track("reports"), confirmDiscard);
   const overview = startOverview($("dashboard-overview"), authority, act, prepare, track("overview"), confirmDiscard, locateOverview, report, options.preparation);
   overview.mount($("dashboard-overview"), "dashboard");
+  const showCatalogReview = pendingCatalogReview($("pending-report"));
   let checkingTransaction = false;
   const readToggle = $<HTMLButtonElement>("workspace-read-toggle");
   readToggle.onclick = () => {
@@ -286,6 +288,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     $<HTMLButtonElement>("model-repair").disabled = busy || pending || (authority.model?.status !== "completed" && authority.model?.status !== "stale");
     const preview = authority.ready && authority.pending?.phase === "prepared" && authority.preview?.requestId === authority.pending.requestId
       ? authority.preview : null;
+    showCatalogReview(!checkingTransaction && preview ? authority.catalogReview : undefined);
     const review = reportReview.update(checkingTransaction ? null : preview);
     materialReview(checkingTransaction ? null : preview);
     $<HTMLButtonElement>("transaction-submit").disabled = busy || !preview || !reportReview.canConfirm(preview);
@@ -332,8 +335,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     // 只展示当前有效预览的影响，原请求被拒、放弃或已应用时不得保留上次内容。
     const operations = { insert: "新增", update: "更新", delete: "删除", archive: "归档", restore: "恢复" };
     const counts = new Map<string, number>();
-    const visible = authority.preview && isMaterialListPlan(authority.preview.plan)
-      ? checkingTransaction ? null : preview : authority.preview;
+    const visible = checkingTransaction ? null : preview;
     if (visible) {
       const bindings = visible.model.bindings;
       const names = new Map(MODEL_DECLARATION.entities.map(entity => [bindings[entity.key]?.tableId, entity.label]));
@@ -404,7 +406,11 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       destination = await action();
       if (prior && !limitNotice && $("error").textContent === prior) report("");
       return true;
-    } catch (error) { reportFailure(error); return false; }
+    } catch (error) {
+      if (error instanceof PendingCatalogError) revokeCatalog(error.cause);
+      reportFailure(error);
+      return false;
+    }
     finally {
       busy = false;
       renderModel();
@@ -751,8 +757,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     try { await authority.prepare(plan); }
     catch (error) {
       if (error instanceof PendingCatalogError) {
-        if (authority.pending && isMaterialListPlan(plan)) afterApplied = after;
-        revokeCatalog(error.cause);
+        if (authority.pending) afterApplied = after;
         throw error;
       }
       if (isMaterialListPlan(plan) && error instanceof PluginCapabilityError &&
@@ -1168,7 +1173,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     try { result = await reviewTransition(() => authority.submit()); }
     catch (error) {
       if (await appliedWithCleanupFailure(error)) return;
-      if (error instanceof PendingCatalogError) { revokeCatalog(error.cause); throw error; }
+      if (error instanceof PendingCatalogError) throw error;
       throw new Error(commitFailure(error, "submit"));
     }
     if (result) return finishApplied("保存已应用。", result);
@@ -1178,11 +1183,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     const retryWriteback = authority.pending?.phase === "submitted";
     let result: TransactionStatus | null;
     try { result = await reviewTransition(() => authority.recover()); }
-    catch (error) {
-      if (await appliedWithCleanupFailure(error)) return;
-      if (error instanceof PendingCatalogError) revokeCatalog(error.cause);
-      throw error;
-    }
+    catch (error) { if (await appliedWithCleanupFailure(error)) return; throw error; }
     if (result?.status === "applied") return finishApplied("原请求已应用。", result);
     // 写回重试成功（宿主对同一请求确认 prepared + 本会话未写入证据）：同一预览已恢复，可显式放弃或再次确认；不会自行重提。
     if (retryWriteback && authority.pending?.phase === "prepared") report(authority.preview ? "宿主确认原请求未提交；已恢复同一预览，可显式放弃或再次确认。没有自动提交。" : "宿主确认原请求未提交；预览已失效，可显式放弃后重新预览。没有自动提交。");
@@ -1193,7 +1194,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     try { result = await reviewTransition(() => authority.refreshPrepared()); }
     catch (error) {
       if (await appliedWithCleanupFailure(error)) return;
-      if (error instanceof PendingCatalogError) { revokeCatalog(error.cause); throw error; }
+      if (error instanceof PendingCatalogError) throw error;
       throw new Error(commitFailure(error, "refresh"));
     }
     if (result.status === "applied") return finishApplied("原请求已应用。", result);

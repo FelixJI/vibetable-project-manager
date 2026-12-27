@@ -108,7 +108,7 @@ export function managerHost({configured=true, relatedUpdates=[], saved=null, sub
         previewRevision = message.params.refresh ? previewRevision + 1 : 1;
         previewBindings = structuredClone(bindings);
         effects = plan.operations.map((op,i) => ({
-          tableId:bindings[op.entity]?.tableId ?? `tbl_${op.entity}`, recordId:op.recordId ?? `new_${i}`,
+          tableId:bindings[op.entity]?.tableId ?? `tbl_${op.entity}`, recordId:op.recordId ?? (op.kind === "create" && op.tempId === "record" ? newIds?.[op.entity]?.[op.tempId] : undefined) ?? `new_${i}`,
           operation:op.kind === "create" ? "insert" : op.kind, schemaRevision:"s1",
           ...(op.expectedDigest ? {expectedDigest:op.expectedDigest} : {}),
         }));
@@ -116,6 +116,13 @@ export function managerHost({configured=true, relatedUpdates=[], saved=null, sub
           const tableId = bindings[entity].tableId;
           effects.push({tableId, recordId, operation:"update", schemaRevision:"s1", expectedDigest:`opaque-${recordId}-r${revision(tableId)}`});
         }
+        // 建档与条款确认使用宿主新增标识核对 insert 效果，按本次原计划重新生成映射。
+        if (plan.operations.some(op => op.kind === "create" && op.tempId === "record" || op.entity === "terms_drafts")) {
+          identity.newIds = {};
+          for (const [index, op] of plan.operations.entries()) {
+            if (op.kind === "create") (identity.newIds[op.entity] ??= {})[op.tempId] = effects[index].recordId;
+          }
+        } else identity.newIds = newIds;
         status = "prepared";
         return { result: prepared() };
       case "transaction.submit":assert.equal(pending.phase,"submitted","submit发送前恢复ID必须已持久保存");assert.equal(pending.requestId,"original-request");if(submitError)return {error:{code:submitErrorCode,message:submitError}};status=submit;return {result:submit==="applied"?applied():submit==="cancelled"?null:{...identity,status:"unknown"}};

@@ -9,6 +9,7 @@ import { runInvoiceFlow, seedInvoicePredecessor, assertQualificationPreserved } 
 import { runOverviewFlow } from "./overview-flow.mjs";
 import { verifyLargeWorkspace } from "./large-workspace.mjs";
 import { exerciseBatch, prepareSingleRow, verifySavedList, verifyPendingList } from "./material-list-flow.mjs";
+import { checkBusinessPreview } from "./business-preview.mjs";
 import { runReportFlow, observeReportReceipts } from "./report-flow.mjs";
 import { modelObserver, verifyProjectRead } from "./model-scenarios.mjs";
 
@@ -94,7 +95,9 @@ export async function runUpgradeQualification({
     await settle();
     assert.equal(await at("field-code").inputValue(), "QA-QUAL-MATERIAL");
     assert.equal(await at("field-name").inputValue(), "合成完整模型物料");
-    const name = "冷重开仅核对，不改名";
+    const code = "QA-QUAL-MATERIAL-01";
+    const name = "冷重开仅核对，不改名 · " + "合成耐磨组件与随附连接件".repeat(5) + "（末项）";
+    await at("field-code").fill(code);
     await at("field-name").fill(name);
     await at("record-save").click();
     const requestId = await awaitPreparedRequestId(frame);
@@ -105,8 +108,11 @@ export async function runUpgradeQualification({
     assert.equal(op.kind, "update");
     assert.equal(op.recordId, originalId);
     assert.ok(op.expectedDigest);
+    assert.equal(op.values.code, code);
     assert.equal(op.values.name, name);
     assert.ok(preview.previewRevision > 0);
+    await settings();
+    await checkBusinessPreview({ page, frame, owner, expectation }, preview, "material-hot");
     return { requestId, plan: preview.plan, revision: preview.previewRevision };
   }
 
@@ -140,6 +146,7 @@ export async function runUpgradeQualification({
       await verifyPendingList(frame);
     } else {
       assert.ok(effects.split("\n").some(line => line.startsWith("update · ") && line.endsWith(" / " + original.plan.operations[0].recordId)));
+      await checkBusinessPreview({ page, frame, owner, expectation }, refreshed, "material-cold");
     }
     await at("transaction-summary").scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(owner.runRoot, label + ".png") });

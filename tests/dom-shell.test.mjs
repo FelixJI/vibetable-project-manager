@@ -5581,6 +5581,8 @@ for (const [entry, pickerId] of [["projects", "record"], ["planning", "source-ma
       shell.click(shell.$("record-list").querySelector('[data-record="drawing-87"]'));
       assert.equal(shell.$("field-spec").value, "QA-DWG-087");
       assert.equal(shell.$("field-unit").value, "件");
+      await flush();
+      assert.equal(search.disabled, false, "等待资料选择完成后才能继续筛选");
     } else {
       selectValue(shell, pickerId, "drawing-87");
     }
@@ -5754,3 +5756,464 @@ for (const [entry, pickerId] of [["projects", "record"], ["planning", "source-ma
     assert.deepEqual(shell.pageErrors, []);
   });
 }
+
+function dossierFixture(options) {
+  const host = catalogReadHost(options);
+  host.rows.set("projects", Array.from({length:6}, (_, index) => ({
+    id:`dossier-${index}`, values:{code:`P-SYN-00${index}`, name:"合成同名项目"},
+  })));
+  host.rows.set("packages", Array.from({length:120}, (_, index) => ({
+    id:`dossier-package-${index}`,
+    values:{code:`K-${String(index).padStart(3,"0")}`, name:"合成安装件", project:`dossier-${index % 6}`},
+  })));
+  host.rows.set("terms_drafts", []);
+  host.rows.set("standard_terms", []);
+  host.rows.set("standard_stages", []);
+  return host;
+}
+
+const dossierRows = shell => [...shell.$("record-list").querySelectorAll("button")];
+async function openDossier(shell, index) {
+  shell.type(shell.$("record-search"), `P-SYN-00${index}`);
+  const [project] = dossierRows(shell);
+  assert.equal(project?.dataset.record, `dossier-${index}`);
+  shell.click(project);
+  await flush(6);
+  shell.click(shell.$("project-packages"));
+  await flush(14);
+}
+
+test("项目范围内查看、查询、分页、取消、返回与显式查看全部包件", async t => {
+  const host = dossierFixture();
+  const shell = await openCatalog(t, host);
+  shell.type(shell.$("terms-note"), "独立条款备注");
+  shell.type(shell.$("record-search"), "P-SYN-003");
+  shell.click(dossierRows(shell)[0]); await flush(6);
+  shell.type(shell.$("field-name"), "未提交项目修改");
+  shell.click(shell.$("project-packages"));
+  assert.equal(shell.$("leave").hidden, false);
+  shell.click(shell.$("leave-cancel"));
+  assert.equal(shell.$("field-name").value, "未提交项目修改");
+  assert.equal(shell.doc.activeElement.id, "project-packages");
+  shell.click(shell.$("project-packages"));
+  shell.click(shell.$("leave-confirm")); await flush(14);
+  assert.match(shell.$("package-scope").textContent, /P-SYN-003.*合成同名项目/);
+  assert.match(shell.$("record-count").textContent, /匹配 20 条.*所属 20 条.*全部 120 条/);
+  assert.equal(shell.doc.activeElement.id, "record-search");
+  assert.equal(shell.$("record-form").hidden, true);
+  assert.equal(shell.$("record-save").disabled, true);
+  assert.equal(shell.$("record-read-warning").hidden, true, "已读到包件清单，等待选择无需提示刷新");
+  assert.equal(shell.$("record-new").textContent, "新建包件");
+  const firstPage = dossierRows(shell);
+  assert.ok(firstPage.length > 0 && firstPage.length < 20);
+  assert.ok(firstPage.every(row => Number(row.dataset.record.split("-").at(-1)) % 6 === 3));
+  const reads = host.calls.filter(call => call.method === "data.query").length;
+  shell.click(shell.$("record-pages").querySelector("button:last-child"));
+  assert.equal(dossierRows(shell).length + firstPage.length, 20);
+  assert.ok(dossierRows(shell).every(row => Number(row.dataset.record.split("-").at(-1)) % 6 === 3));
+  shell.type(shell.$("record-search"), "K-004");
+  assert.match(shell.$("record-count").textContent, /匹配 0 条.*所属 20 条.*全部 120 条/);
+  assert.equal(dossierRows(shell).length, 0);
+  shell.click(shell.$("record-search-clear"));
+  assert.equal(shell.$("record-search").value, "");
+  assert.equal(dossierRows(shell).length, firstPage.length);
+  assert.equal(host.calls.filter(call => call.method === "data.query").length, reads);
+  shell.click(firstPage[0]); await flush(6);
+  assert.equal(shell.$("record-form").hidden, true, "脱离列表的旧按钮不可打开编辑器");
+  shell.click(shell.$("record-new")); await flush(12);
+  assert.equal(shell.doc.activeElement.id, "field-code");
+  assert.equal(shell.$("field-project").value, "dossier-3");
+  assert.match(shell.$("field-project").textContent, /P-SYN-003.*合成同名项目/);
+  shell.type(shell.$("field-code"), "DRAFT-PKG");
+  shell.click(shell.$("record-cancel"));
+  assert.equal(shell.$("leave").hidden, false);
+  shell.click(shell.$("leave-confirm")); await flush(6);
+  assert.equal(shell.$("record-form").hidden, true);
+  assert.equal(shell.$("record-save").disabled, true);
+  assert.equal(shell.$("record-read-warning").hidden, true);
+  assert.equal(shell.doc.activeElement.id, "record-new");
+  shell.click(shell.$("package-return-project")); await flush(12);
+  assert.equal(shell.$("record-heading").textContent, "查看 / 编辑项目");
+  assert.equal(shell.$("record-selection").textContent, "P-SYN-003 · 合成同名项目");
+  assert.equal(shell.$("record-search").value, "P-SYN-003");
+  assert.equal(shell.doc.activeElement.id, "project-packages");
+  await openDossier(shell, 4);
+  shell.click(shell.$("record-new")); await flush(12);
+  assert.equal(shell.$("field-code").value, "");
+  assert.equal(shell.$("field-project").value, "dossier-4");
+  shell.click(shell.$("package-show-all")); await flush(12);
+  assert.equal(shell.$("package-scope").hidden, true);
+  assert.equal(shell.$("field-project").value, "");
+  assert.equal(shell.$("field-project").options.length, 7);
+  assert.match(shell.$("record-count").textContent, /共 120 条/);
+  assert.equal(shell.$("terms-note").value, "独立条款备注");
+  assert.ok(host.calls.filter(call => call.method === "data.query").every(call => !call.params.ids), "目录按表批量读取");
+  assert.deepEqual(host.writes(), []);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+test("零包件可新建，原请求保留明确项目，核验 applied 后范围内可回看", async t => {
+  const host = dossierFixture({newIds:{packages:{record:"new-dossier-package"}}});
+  host.rows.set("packages", host.rows.get("packages").filter(row => row.values.project !== "dossier-5"));
+  const shell = await openCatalog(t, host);
+  await openDossier(shell, 5);
+  assert.match(shell.$("record-count").textContent, /匹配 0 条.*所属 0 条.*全部 100 条/);
+  shell.click(shell.$("record-new")); await flush(12);
+  shell.type(shell.$("field-code"), "K-NEW");
+  shell.type(shell.$("field-name"), "新增合成安装件");
+  shell.click(shell.$("record-save")); await flush(12);
+  const preview = host.writes()[0];
+  assert.equal(preview.method, "transaction.preview");
+  assert.equal(preview.params.plan.operations[0].values.project, "dossier-5");
+  shell.click(shell.$("settings-shortcut")); await flush(8);
+  shell.click(shell.$("transaction-submit")); await flush(12);
+  assert.match(shell.$("status").textContent, /原请求|回执/);
+  assert.equal(host.getPending().phase, "submitted");
+  const reopened = await openCatalog(t, host, false);
+  assert.equal(reopened.$("package-scope").hidden, true, "冷开不保存本会话项目范围");
+  assert.equal(reopened.$("record-new").disabled, true);
+  host.rows.get("packages").push({id:"new-dossier-package", values:preview.params.plan.operations[0].values});
+  host.bump("packages");
+  host.markApplied();
+  shell.click(shell.$("transaction-recover")); await flush(14);
+  assert.match(shell.$("status").textContent, /原请求已应用/);
+  assert.equal(host.writes().filter(call => call.method === "transaction.submit").length, 1);
+  shell.click(shell.navButton("projects")); await flush(6);
+  assert.match(shell.$("record-count").textContent, /匹配 1 条.*所属 1 条.*全部 101 条/);
+  assert.deepEqual(dossierRows(shell).map(row => row.dataset.record), ["new-dossier-package"]);
+  assert.match(shell.$("record-selection").textContent, /K-NEW/);
+  assert.deepEqual(shell.pageErrors, []);
+  assert.deepEqual(reopened.pageErrors, []);
+});
+
+for (const [scenario, failure] of [
+  ["拒读", {method:"data.query", table:"tbl_projects"}],
+  ["重读超时", {method:"data.query", table:"tbl_packages", code:"plugin_timeout"}],
+]) test("" + scenario + " 撤下项目与旧列表，仅保留手填内容", async t => {
+  const host = dossierFixture();
+  const shell = await openCatalog(t, host);
+  shell.type(shell.$("terms-note"), "独立的条款输入");
+  await openDossier(shell, 3);
+  const previousRow = dossierRows(shell)[0];
+  const previousPage = shell.$("record-pages").querySelector("button:last-child");
+  const previousReturn = shell.$("package-return-project");
+  shell.click(shell.$("record-new")); await flush(12);
+  shell.type(shell.$("field-code"), "待核对的包件编码");
+  Object.assign(host.fault, failure);
+  shell.click(shell.$("record-save")); await flush(14);
+  assert.match(shell.$("error").textContent, /合成来源/);
+  assert.equal(shell.$("package-scope").hidden, true);
+  assert.equal(shell.$("field-project").value, "");
+  assert.equal(shell.$("field-code").value, "待核对的包件编码");
+  assert.equal(shell.$("record-save").disabled, true);
+  assert.equal(shell.$("record-read-warning").hidden, false);
+  assert.match(shell.$("record-read-warning").textContent, /不可用|无法核验/);
+  shell.click(previousRow);
+  shell.click(previousPage);
+  shell.click(previousReturn);
+  assert.equal(dossierRows(shell).length, 0);
+  assert.deepEqual(host.writes(), []);
+  host.fault.method = "";
+  shell.click(shell.$("terms-refresh-options")); await flush(14);
+  assert.equal(shell.$("package-scope").hidden, true);
+  assert.equal(shell.$("field-project").value, "", "恢复权限也不能恢复隐含的项目选择");
+  assert.equal(shell.$("field-code").value, "待核对的包件编码");
+  assert.equal(shell.$("record-save").disabled, true);
+  assert.equal(shell.$("terms-note").value, "独立的条款输入");
+  selectValue(shell, "entity-select", "projects");
+  shell.click(shell.$("leave-confirm")); await flush(14);
+  await openDossier(shell, 4);
+  shell.click(shell.$("record-new")); await flush(12);
+  assert.equal(shell.$("field-code").value, "");
+  assert.equal(shell.$("field-project").value, "dossier-4");
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+for (const change of ["改号", "删除"]) test("项目" + change + "后不能用旧项目详情进入范围", async t => {
+  const host = dossierFixture();
+  const shell = await openCatalog(t, host);
+  shell.type(shell.$("record-search"), "P-SYN-003");
+  shell.click(dossierRows(shell)[0]); await flush(6);
+  const prior = shell.$("project-packages");
+  if (change === "删除") host.rows.set("projects", host.rows.get("projects").filter(row => row.id !== "dossier-3"));
+  else host.rows.get("projects")[3].values.code = "PROJECT-RENAMED";
+  host.bump("projects");
+  shell.click(prior); await flush(14);
+  assert.match(shell.$("error").textContent, /当前项目已删除、改号或变更/);
+  assert.equal(shell.$("package-scope").hidden, true);
+  shell.click(prior); await flush(6);
+  assert.equal(shell.$("project-packages"), null);
+  assert.equal(shell.$("record-new").disabled, true);
+  assert.deepEqual(host.writes(), []);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+test("包件外部改属后，分页旧行不能编辑，主动进入全部包件可按真实项目编辑", async t => {
+  const host = dossierFixture();
+  const shell = await openCatalog(t, host);
+  await openDossier(shell, 3);
+  const oldPage = shell.$("record-pages").querySelector("button:last-child");
+  shell.click(oldPage);
+  const target = dossierRows(shell)[0];
+  const moved = host.rows.get("packages").find(row => row.id === target.dataset.record);
+  moved.values.project = "dossier-4";
+  host.bump("packages");
+  shell.click(target); await flush(14);
+  assert.match(shell.$("error").textContent, /包件已变更、删除或转到其他项目/);
+  assert.equal(shell.$("package-scope").hidden, true);
+  assert.equal(dossierRows(shell).length, 0);
+  shell.click(oldPage); shell.click(target);
+  assert.equal(dossierRows(shell).length, 0);
+  shell.click(shell.$("records-refresh")); await flush(14);
+  shell.type(shell.$("record-search"), moved.values.code);
+  shell.click(dossierRows(shell)[0]); await flush(8);
+  assert.equal(shell.$("field-project").value, "dossier-4");
+  assert.equal(shell.$("field-project").disabled, false);
+  assert.deepEqual(host.writes(), []);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+test("批量重读的迟到结果遇到项目变化，旧分页和等待期间的切换不能恢复之前的项目", async t => {
+  const host = dossierFixture();
+  const respond = host.respond;
+  const captured = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let delay = false;
+  host.respond = message => {
+    const reply = respond(message);
+    if (delay && message.method === "data.query" && message.params.collection === "tbl_projects") {
+      delay = false;
+      captured.resolve();
+      return release.promise.then(() => reply);
+    }
+    return reply;
+  };
+  t.after(() => release.resolve());
+  const shell = await openCatalog(t, host);
+  await openDossier(shell, 3);
+  const previousPage = shell.$("record-pages").querySelector("button:last-child");
+  const previousAll = shell.$("package-show-all");
+  selectValue(shell, "terms-package", "dossier-package-3");
+  shell.type(shell.$("terms-note"), "迟到时保留的条款备注");
+  delay = true;
+  shell.click(shell.$("record-new"));
+  await captured.promise;
+  assert.equal(previousAll.disabled, true);
+  selectValue(shell, "entity-select", "projects");
+  shell.click(previousAll);
+  host.rows.get("projects")[3].values.name = "已更名的项目";
+  host.bump("projects");
+  release.resolve(); await flush(14);
+  assert.match(shell.$("error").textContent, /读取期间来源已变化/);
+  assert.equal(shell.$("package-scope").hidden, true);
+  assert.equal(shell.$("record-save").disabled, true);
+  assert.equal(shell.$("terms-package").value, "");
+  assert.equal(shell.$("terms-save").disabled, true);
+  assert.equal(shell.$("terms-note").value, "迟到时保留的条款备注");
+  shell.click(previousAll);
+  shell.click(previousPage);
+  assert.equal(dossierRows(shell).length, 0);
+  selectValue(shell, "entity-select", "projects"); await flush(14);
+  await openDossier(shell, 4);
+  shell.click(shell.$("record-new")); await flush(14);
+  assert.equal(shell.$("field-project").value, "dossier-4");
+  assert.deepEqual(host.writes(), []);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+test("预览后原项目改号，确认前停留在原请求核验，放弃后不恢复所属项目", async t => {
+  const host = dossierFixture();
+  const shell = await openCatalog(t, host);
+  await openDossier(shell, 3);
+  shell.click(shell.$("record-new")); await flush(14);
+  const code = shell.$("field-code");
+  shell.type(code, "K-NEW");
+  code.dispatchEvent(new shell.doc.defaultView.KeyboardEvent("keydown", {key:"Enter", bubbles:true, cancelable:true}));
+  await flush(14);
+  assert.equal(host.writes()[0].params.plan.operations[0].values.project, "dossier-3");
+  shell.click(shell.$("settings-shortcut")); await flush(8);
+  assert.match(shell.$("transaction-project").textContent, /P-SYN-003.*合成同名项目/);
+  host.rows.get("projects")[3].values.code = "PROJECT-RENAMED";
+  host.bump("projects");
+  shell.click(shell.$("transaction-submit")); await flush(14);
+  assert.match(shell.$("error").textContent, /当前项目已删除、改号或变更/);
+  assert.equal(shell.$("transaction-project").hidden, true);
+  assert.equal(host.getPending().phase, "prepared");
+  assert.equal(host.writes().length, 1);
+  shell.click(shell.$("transaction-recover")); await flush(14);
+  assert.match(shell.$("status").textContent, /prepared/);
+  shell.click(shell.$("transaction-discard")); await flush(14);
+  assert.equal(host.getPending(), null);
+  shell.click(shell.navButton("projects")); await flush(6);
+  assert.equal(shell.$("package-scope").hidden, true);
+  assert.equal(shell.$("field-project").value, "");
+  assert.equal(shell.$("field-code").value, "K-NEW");
+  assert.equal(shell.$("record-save").disabled, true);
+  assert.equal(host.writes().length, 1);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+test("已有包件可显式改属，预览前发现新项目改号就保留手填内容并阻断", async t => {
+  const host = dossierFixture();
+  const shell = await openCatalog(t, host);
+  await openDossier(shell, 3);
+  shell.click(dossierRows(shell)[0]); await flush(14);
+  assert.equal(shell.$("field-project").disabled, false);
+  selectValue(shell, "field-project", "dossier-4");
+  shell.type(shell.$("field-name"), "待核对的包件名称");
+  host.rows.get("projects")[4].values.code = "DESTINATION-RENAMED";
+  host.bump("projects");
+  shell.click(shell.$("record-save")); await flush(14);
+  assert.match(shell.$("error").textContent, /改选的项目已删除、改号或变更/);
+  assert.equal(shell.$("field-name").value, "待核对的包件名称");
+  assert.equal(shell.$("field-project").value, "");
+  assert.equal(host.rows.get("packages")[3].values.project, "dossier-3");
+  assert.deepEqual(host.writes(), []);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+test("换资料类别因条款的共同来源变更而失败，保留原文并解除包件范围", async t => {
+  const host = dossierFixture();
+  const shell = await openCatalog(t, host);
+  shell.type(shell.$("terms-note"), "未提交的条款备注");
+  await openDossier(shell, 3);
+  shell.click(shell.$("record-new")); await flush(14);
+  shell.type(shell.$("field-name"), "未提交的包件名称");
+  host.rows.get("agreements")[0].values.code = "EXTERNAL-AGR";
+  host.bump("agreements");
+  selectValue(shell, "entity-select", "agreements");
+  shell.click(shell.$("leave-confirm")); await flush(14);
+  assert.match(shell.$("error").textContent, /条款资料已变化，输入已保留/);
+  assert.equal(shell.$("package-scope").hidden, true);
+  assert.equal(shell.$("field-name").value, "未提交的包件名称");
+  assert.equal(shell.$("field-project").value, "");
+  assert.equal(shell.$("terms-note").value, "未提交的条款备注");
+  assert.equal(shell.$("record-save").disabled, true);
+  assert.deepEqual(host.writes(), []);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+for (const entry of ["project-packages", "package-show-all", "package-return-project", "record-new", "existing"]) {
+  for (const dirty of [false, true]) test(`F1 编号互换后 ${entry} 同步条款候选 ${dirty ? "保留手填输入" : "更新未编辑候选"}`, async t => {
+    const host = dossierFixture();
+    const shell = await openCatalog(t, host);
+    if (entry === "project-packages") {
+      shell.type(shell.$("record-search"), "P-SYN-003");
+      shell.click(dossierRows(shell)[0]); await flush(8);
+    } else await openDossier(shell, 3);
+    if (dirty) {
+      selectValue(shell, "terms-package", "dossier-package-3");
+      shell.type(shell.$("terms-note"), "按原编号选择时输入的条款备注");
+    }
+    const [old, next] = [host.rows.get("packages")[3], host.rows.get("packages")[9]];
+    [old.values.code, next.values.code] = [next.values.code, old.values.code];
+    host.bump("packages");
+    shell.click(entry === "existing" ? dossierRows(shell)[0] : shell.$(entry));
+    await flush(14);
+    const current = [...shell.$("terms-package").options].find(option => option.textContent.startsWith("K-003"));
+    assert.equal(current?.value, "dossier-package-9");
+    if (dirty) {
+      assert.equal(shell.$("terms-package").value, "");
+      assert.equal(shell.$("terms-save").disabled, true);
+      assert.equal(shell.$("terms-note").value, "按原编号选择时输入的条款备注");
+      assert.match(shell.$("terms-conflict").textContent, /重新选择/);
+    } else {
+      selectValue(shell, "terms-package", current.value);
+      shell.click(shell.$("terms-save")); await flush(12);
+      assert.equal(host.writes()[0]?.params.plan.operations[0].values.package, "dossier-package-9");
+    }
+    assert.deepEqual(shell.pageErrors, []);
+  });
+}
+
+test("F1 确认包件前发现共同编号变化，保留原请求与独立条款输入", async t => {
+  const host = dossierFixture();
+  const shell = await openCatalog(t, host);
+  await openDossier(shell, 3);
+  selectValue(shell, "terms-package", "dossier-package-3");
+  shell.type(shell.$("terms-note"), "编号互换前选择的条款");
+  shell.click(shell.$("record-new")); await flush(14);
+  shell.type(shell.$("field-code"), "K-NEW");
+  shell.click(shell.$("record-save")); await flush(14);
+  shell.click(shell.$("settings-shortcut")); await flush(8);
+  const [old, next] = [host.rows.get("packages")[3], host.rows.get("packages")[9]];
+  [old.values.code, next.values.code] = [next.values.code, old.values.code];
+  host.bump("packages");
+  shell.click(shell.$("transaction-submit")); await flush(14);
+  assert.match(shell.$("error").textContent, /包件或合同资料已变化/);
+  assert.equal(host.getPending().phase, "prepared");
+  assert.equal(host.writes().length, 1);
+  assert.equal(shell.$("terms-package").value, "");
+  assert.equal(shell.$("terms-note").value, "编号互换前选择的条款");
+  shell.click(shell.$("transaction-recover")); await flush(14);
+  assert.match(shell.$("status").textContent, /prepared/);
+  shell.click(shell.$("transaction-discard")); await flush(14);
+  assert.equal(shell.$("terms-save").disabled, true);
+  assert.equal(host.writes().length, 1);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
+for (const [mode, changed] of [["仅备注",true],["原包件与备注",true],["来源未变",false]]) {
+  test(`F2 保存校验时联读项目范围与条款：${mode}`, async t => {
+    const host = dossierFixture();
+    const shell = await openCatalog(t, host, false);
+    await openDossier(shell, 3);
+    shell.click(dossierRows(shell)[0]); await flush(14);
+    assert.equal(shell.$("field-code").value, "K-003");
+    if (mode !== "仅备注") selectValue(shell, "terms-package", "dossier-package-3");
+    shell.type(shell.$("terms-note"), "原始备注");
+    if (changed) {
+      const [original, outside] = [host.rows.get("packages")[3], host.rows.get("packages")[4]];
+      [original.values.code, outside.values.code] = [outside.values.code, original.values.code];
+      host.bump("packages");
+    }
+    shell.click(shell.$("settings-shortcut")); await flush(8);
+    shell.click(shell.$("rules-configure")); await flush(14);
+    shell.click(shell.navButton("projects")); await flush(8);
+    assert.equal(shell.$("terms-note").value, "原始备注");
+    if (changed) {
+      assert.equal(dossierRows(shell).some(row => row.dataset.record === "dossier-package-3" && row.textContent.startsWith("K-003")), false);
+      assert.equal(shell.$("field-code").value.includes("K-003"), false);
+      assert.equal(shell.$("record-save").disabled, true);
+      assert.equal(shell.$("terms-package").value, "");
+      assert.equal(shell.$("terms-save").disabled, true);
+      assert.match(shell.$("record-read-warning").textContent, /重新读取|更新可选资料/);
+      shell.click(shell.$("terms-refresh-options")); await flush(14);
+      assert.equal(shell.$("terms-note").value, "原始备注");
+      const current = [...shell.$("terms-package").options].find(option => option.textContent.startsWith("K-003"));
+      assert.equal(current?.value, "dossier-package-4");
+      assert.equal(shell.$("terms-package").value, "");
+      if (mode === "原包件与备注") assert.equal(shell.$("terms-save").disabled, true);
+    } else {
+      assert.equal(shell.$("package-scope").hidden, false);
+      assert.equal(shell.$("field-code").value, "K-003");
+      assert.equal(shell.$("terms-package").value, "dossier-package-3");
+      assert.equal(shell.$("terms-save").disabled, false);
+    }
+    assert.deepEqual(host.writes(), []);
+    assert.deepEqual(shell.pageErrors, []);
+  });
+}
+
+test("F2 条款侧所选草稿消失时撤掉共用包件表的旧列表和旧候选", async t => {
+  const host = dossierFixture();
+  host.rows.set("terms_drafts", [{id:"scope-existing-draft",values:{package:"dossier-package-3",kind:"standard"}}]);
+  const shell = await openCatalog(t, host);
+  await openDossier(shell, 3);
+  shell.click(dossierRows(shell)[0]); await flush(14);
+  assert.equal(shell.$("field-code").value, "K-003");
+  const [original, outside] = [host.rows.get("packages")[3], host.rows.get("packages")[4]];
+  [original.values.code, outside.values.code] = [outside.values.code, original.values.code];
+  host.bump("packages");
+  host.rows.set("terms_drafts", []);
+  host.bump("terms_drafts");
+  selectValue(shell, "terms-draft", "scope-existing-draft"); await flush(14);
+  assert.match(shell.$("error").textContent, /所选草稿已删除/);
+  assert.equal(dossierRows(shell).length, 0);
+  assert.equal(shell.$("field-code").value, "");
+  assert.equal(shell.$("record-save").disabled, true);
+  assert.equal(shell.$("terms-save").disabled, true);
+  assert.doesNotMatch(shell.$("terms-package").textContent, /K-003/);
+  assert.deepEqual(host.writes(), []);
+  assert.deepEqual(shell.pageErrors, []);
+});

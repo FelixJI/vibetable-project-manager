@@ -6,6 +6,8 @@ import { MODEL_DECLARATION, TRANSACTIONS_DECLARATION, validateDeclarations } fro
 import { SNAPSHOT_OPEN_STAGE, readFailureMessage, snapshotAccessLost, verifyBinding } from "./snapshot-stage.ts";
 import { SAVE_ACTIONS, appliedCleanupFailure, commitOutcome, describeCommitFailure, describeRefreshFailure, discardCleanupFailure, notCommittedRecordFailure, unknownRecordFailure, unsentRecordFailure, type CommitProof } from "./commit-outcome.ts";
 import { entityProjection, type EntityProjection } from "./domain/projection.ts";
+import { isMaterialListPlan, materialPlanRows } from "./material-list.ts";
+import { readMaterialCapacity } from "./material-capacity.ts";
 import { checkFreezeWorkspace, isFreezePlan } from "./reports/freeze-capacity.ts";
 import { hasBudgetPackageScope, readBudgetPlanScope } from "./reports/budget-materials.ts";
 
@@ -286,6 +288,8 @@ export class Authority {
   async prepare(plan: TransactionPlan): Promise<TransactionStatus> {
     if (!this.ready) throw new Error("模型或规则未就绪，请在设置中完成原生确认");
     if (this.pending) throw new Error("存在待核验事务；先查询原请求，禁止重复提交");
+    const verifyMaterials = isMaterialListPlan(plan)
+      ? await this.checkMaterials(() => readMaterialCapacity(this, plan)) : null;
     const result = await this.api.transaction.preview({plan});
     if (result.status !== "prepared") throw new Error("宿主未生成可确认预览");
     const catalog = catalogPreviewSources(result);
@@ -294,7 +298,7 @@ export class Authority {
     // 直接操作的守卫保留在原计划中。计划外的反向更新只能由宿主原版预览证明。
     const reciprocal = catalog.length > 0 && catalogGuards(result).some(effect => !result.plan.operations.some(op =>
       op.kind !== "create" && op.recordId === effect.recordId && result.model.bindings[op.entity]?.tableId === effect.tableId));
-    const revision = reciprocal ? result.previewRevision : undefined;
+    const revision = reciprocal || verifyMaterials ? result.previewRevision : undefined;
     await this.writePrepared(result.requestId, revision);
     this.catalogRevision = catalog.length ? result.previewRevision : undefined;
     this.storedCatalogRevision = revision;
@@ -302,10 +306,44 @@ export class Authority {
     this.pending = {requestId:result.requestId, phase:"prepared"};
     this.catalogSources = catalog;
     this.catalogBlocked = false;
-    this.preview = result;
     this.notice = null;
     this.cancelProof = null;
     this.confirmed = true;
+    if (verifyMaterials) {
+      // 宿主已签发原请求，后续复核失败也要保住原 ID。确认入口只在复核后打开。
+      if (!samePlanValue(plan, result.plan)) this.blockCatalog("物料清单与宿主预览计划不一致。");
+      this.verifyMaterialPreview(result);
+      await this.checkMaterials(verifyMaterials);
+    }
+    this.preview = result;
+    return result;
+  }
+  private verifyMaterialPreview(preview: TransactionPreview): void {
+    const binding = this.model?.bindings.materials;
+    if (!binding || !samePlanValue(binding, preview.model.bindings.materials) ||
+        preview.declaration?.modelId !== TRANSACTIONS_DECLARATION.modelId ||
+        preview.declaration.version !== TRANSACTIONS_DECLARATION.version)
+      this.blockCatalog("物料清单绑定或保存规则已变化。");
+    try { materialPlanRows(preview.plan); }
+    catch (error) { this.blockCatalog(readFailureMessage(error)); }
+    const ids = new Set(preview.plan.operations.map(op => op.kind === "create" && preview.newIds?.materials?.[op.tempId]));
+    if (ids.size !== preview.plan.operations.length || preview.effects.length !== ids.size ||
+        preview.effects.some(item => item.operation !== "insert" || item.tableId !== binding.tableId ||
+          !item.recordId || !ids.delete(item.recordId)))
+      this.blockCatalog("物料清单与宿主新增范围不一致。");
+  }
+  private async checkMaterials<T>(read: () => Promise<T>): Promise<T> {
+    const {pending, preview, model, lookupSequence} = this;
+    let result: T;
+    try { result = await read(); }
+    catch (cause) {
+      if (this.pending === pending && this.preview === preview) this.preview = null;
+      throw new PendingCatalogError(`物料清单核对未通过，本次未发送提交。${readFailureMessage(cause)}` +
+        (pending ? " 可核验保存结果，排除问题后刷新预览，或确认未提交后放弃预览。" : " 请重新核对清单。"), {cause});
+    }
+    if (!this.ready || this.model !== model || this.pending !== pending || this.preview !== preview ||
+        this.lookupSequence !== lookupSequence || this.catalogPreviewBlocked)
+      throw new PendingCatalogError("核对期间资料或原请求状态已变化，本次未发送提交。请重新核对。");
     return result;
   }
   // 恢复的是宿主保存的原计划，可能来自旧版或在工作区增量写入前生成。
@@ -341,6 +379,10 @@ export class Authority {
     if (this.catalogPreviewBlocked || !this.ready || !this.pending || this.pending.phase !== "prepared" || !this.preview) throw new Error("没有本次可提交预览；恢复结果只允许查询");
     const requestId = this.pending.requestId;
     const preview = this.preview;
+    if (isMaterialListPlan(preview.plan)) {
+      this.verifyMaterialPreview(preview);
+      await this.checkMaterials(() => readMaterialCapacity(this, preview.plan));
+    }
     if (isFreezePlan(preview.plan)) await this.recheckFreeze(preview.plan, requestId);
     if (hasBudgetPackageScope(preview.plan))
       await this.recheckBudgetScope(requestId, () => readBudgetPlanScope(this, preview.plan));
@@ -434,8 +476,13 @@ export class Authority {
     this.checkCatalogStatus(current);
     const catalog = catalogPreviewSources(current);
     if (this.catalogPreviewBlocked) throw new PendingCatalogError("原预览的资料已失效，请放弃预览，重读资料后重新办理。");
+    const materialList = isMaterialListPlan(current.plan);
     if (catalog.length) {
-      try { await verifyCatalogRequest(this, current, catalog); }
+      try {
+        // 清单没有关联写和旧行守卫，下方与全工作区容量一起重读物料并核对编号。
+        if (materialList) this.verifyMaterialPreview(current);
+        else await verifyCatalogRequest(this, current, catalog);
+      }
       catch (error) {
         const detail = readFailureMessage(error);
         throw new PendingCatalogError(`原请求的资料核对未通过。${detail} 可核验保存结果，确认未提交后可放弃预览。`, { cause:error });
@@ -446,6 +493,8 @@ export class Authority {
       // 首次刷新旧标识也必须先留住原版本。刷新即使丢失回应，也可能已改写同一请求的 status。
       if (this.storedCatalogRevision !== current.previewRevision) await this.saveCatalogRevision(sequence, pending, current);
     }
+    const verifyMaterials = materialList
+      ? await this.checkMaterials(() => readMaterialCapacity(this, current.plan)) : null;
     if (isFreezePlan(current.plan)) await this.recheckFreeze(current.plan, requestId);
     const verifyBudgetScope = hasBudgetPackageScope(current.plan)
       ? await this.recheckBudgetScope(requestId, () => readBudgetPlanScope(this, current.plan)) : null;
@@ -476,6 +525,10 @@ export class Authority {
       await this.saveCatalogRevision(sequence, pending, refreshed);
     }
     this.catalogSources = catalog;
+    if (verifyMaterials) {
+      this.verifyMaterialPreview(refreshed);
+      await this.checkMaterials(verifyMaterials);
+    }
     this.preview = refreshed;
     return refreshed;
   }
@@ -485,6 +538,8 @@ export class Authority {
     const catalog = catalogPreviewSources(original);
     if (!freeze && !catalog.length && !catalogRequestSources(next.plan).length) return;
     if (sameRequest(original, next)) {
+      if (isMaterialListPlan(original.plan) && !samePlanValue(original.newIds, next.newIds))
+        this.blockCatalog("物料清单的新增记录标识已变化。");
       if (catalog.length && (!samePlanValue(catalogGuards(original), catalogGuards(next)) ||
           catalog.some(key => !samePlanValue(original.model.bindings[key], next.model.bindings[key]))))
         this.blockCatalog("原预览涉及的记录、版本或绑定已变化。");
@@ -503,7 +558,8 @@ export class Authority {
     try { result = await this.api.transaction.status({requestId}); }
     catch (error) {
       // 例如宿主判定计划已失效。旧签发内容不再用于确认，保留原请求供再次核验。
-      if (sequence === this.lookupSequence && this.pending === pending && this.preview && isFreezePlan(this.preview.plan))
+      if (sequence === this.lookupSequence && this.pending === pending && this.preview &&
+          (isFreezePlan(this.preview.plan) || isMaterialListPlan(this.preview.plan)))
         this.preview = null;
       throw error;
     }
@@ -514,6 +570,10 @@ export class Authority {
         this.confirmed = true;
         this.checkOriginalRequest(this.preview, result);
         this.checkCatalogStatus(result);
+        if (this.preview && isMaterialListPlan(result.plan)) {
+          this.verifyMaterialPreview(result);
+          await this.checkMaterials(() => readMaterialCapacity(this, result.plan));
+        }
       } else {
         // 内存仍锁定为 submitted、但宿主对同一请求再次确认 prepared：只有本会话持有未写入的正面证据（取消凭据 / 目录拒绝）才重试写回；
         // 真实 unknown / 未回执的记录没有这份证据，不因状态查询降回 prepared（只允许查询，不自行重提）。
@@ -523,8 +583,16 @@ export class Authority {
           try {
             this.checkOriginalRequest(cancel.preview, result);
             this.checkCatalogStatus(result);
+            if (isMaterialListPlan(result.plan)) {
+              this.verifyMaterialPreview(result);
+              await this.checkMaterials(() => readMaterialCapacity(this, result.plan));
+            }
           } catch (error) {
-            if (error instanceof PendingCatalogError) await this.restorePrepared(requestId, null, cancel.proof);
+            if (error instanceof PendingCatalogError) {
+              // 清单容量核对期间可能已由更新的查询确认 applied，不可写回旧身份。
+              this.checkLookup(sequence, pending, result);
+              await this.restorePrepared(requestId, null, cancel.proof);
+            }
             throw error;
           }
           await this.restorePrepared(requestId, cancel.preview, cancel.proof);
@@ -603,6 +671,14 @@ async function readSnapshot(snapshot: DataSnapshot, bindings: ReadonlyMap<string
     }
     if (batch.next === null) break;
     next = batch.next;
+  }
+  // Authority.snapshotRows 只请求无筛选整表。SDK 保证分块到达 filteredRows，
+  // 这里还要确认实际收齐 totalRows 个不同的记录，防止容量或重号核对漏掉旧行。
+  for (const source of snapshot.sources) {
+    const entity = bindings.get(source.collection)?.[0].entity;
+    if (!entity || !source.complete || source.totalRows !== source.filteredRows ||
+        new Set(rows[entity].map(row => row.id)).size !== source.totalRows)
+      throw new Error("查询结果不完整，整表快照缺行或存在重复记录，请重新读取。");
   }
   return { rows, versions: snapshot.versions };
 }

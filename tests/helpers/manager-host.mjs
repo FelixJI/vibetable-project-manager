@@ -47,6 +47,8 @@ export function managerHost({configured=true, relatedUpdates=[], saved=null, sub
   // status 返回上次预览的写入边界。只有同请求显式刷新才按新查询版本重新生成反向更新。
   let previewRevision = 1, effects = [], previewBindings = bindings;
   const prepared = () => ({...identity,status:"prepared",installationRevision:1,epoch:1,previewRevision,effects,
+    ...(plan?.operations.some(op => op.entity === "materials" && op.kind === "create" && op.tempId !== "record")
+      ? {newIds:{materials:Object.fromEntries(plan.operations.map((op,i) => [op.tempId, "new_" + i]))}} : {}),
     dataRevisions:{},plan:plan??{operations:[]},declaration:TRANSACTIONS_DECLARATION,model:{bindings:previewBindings}});
   const applied=()=>({...identity,status:"applied",receipt:{status:"applied",changeSetId:"applied-change-set",rows:[],revisions:{},emittedEvents:[],warnings:[]}});
   // 存储故障注入点（测试在合适的时机设置）：hooks.deleteDenied = {code,message} 让 storage.delete 失败；hooks.setDenied = value => error|null 让指定阶段的 storage.set 失败。

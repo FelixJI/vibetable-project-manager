@@ -801,3 +801,214 @@ test("模型拒读不清除原请求或已应用回执，恢复存储的同码�
   assert.equal(host.getPending(), null);
   assert.equal(submits(host), 0);
 });
+
+const { checkMaterialList, materialListPlan } = await import("../plugin/src/material-list.ts");
+const materialBatch = () => materialListPlan(checkMaterialList("0007\t合成材料\t\t米"));
+const previews81 = host => host.calls.filter(m => m.method === "transaction.preview");
+const materialHistory = count => Array.from({length:count}, (_, n) => ({
+  id: String(n).padStart(15, "a"), values:{code:"SYN-" + n, name:"物料" + n, unit:"件"},
+}));
+
+test("只有清单在预览前检查后续容量，超限或材料已建时不请求预览", async t => {
+  const host = managerHost();
+  const session = await open(t, host);
+  await session.configureRules();
+  host.rows.set("materials", materialHistory(4999));
+  await assert.rejects(session.prepare(materialBatch()), /10000 行/);
+  host.rows.set("materials", [{id:"original", values:{code:"0007"}}]);
+  await assert.rejects(session.prepare(materialBatch()), /第 1 行.*已建/);
+  assert.equal(previews81(host).length, 0);
+  assert.equal(host.getPending(), null);
+  host.rows.set("materials", materialHistory(4999));
+  host.calls.length = 0;
+  await session.prepare(catalogPlan("materials",{code:"SINGLE", name:"单笔", unit:"件"}));
+  assert.deepEqual(host.calls.map(call => call.method), ["transaction.preview","storage.set"]);
+});
+
+test("清单读取不完整、超限或版本变化阻止预览，不偷偷改读法", async t => {
+  const host = managerHost();
+  let fault = "limit";
+  const session = await open(t, host, message => {
+    if (message.method === "snapshot.open") return {error:{code:"plugin_snapshot_limit",message:"超限"}};
+    const reply = host.respond(message);
+    if (message.method === "data.query" && message.params.collection === "tbl_materials") {
+      if (fault === "incomplete") reply.result.totalRows = 3;
+      if (fault === "changed") host.bump("projects");
+    }
+    return reply;
+  });
+  await session.configureRules();
+  await assert.rejects(session.prepare(materialBatch()), /完整分页/);
+  assert.equal(host.calls.some(m => m.method === "data.query"), false);
+  const {setWorkspacePaging} = await import("../plugin/src/workspace.ts");
+  setWorkspacePaging(session, true);
+  fault = "incomplete";
+  await assert.rejects(session.prepare(materialBatch()), /不完整/);
+  fault = "changed";
+  await assert.rejects(session.prepare(materialBatch()), /变化/);
+  assert.equal(previews81(host).length, 0);
+});
+
+test("预览后并发增长、冷开拒读和刷新期间变更均保留原请求，解除后只能显式刷新再确认", async t => {
+  const host = managerHost({submit:"applied"});
+  const first = await open(t, host);
+  await first.configureRules();
+  const {requestId} = await first.prepare(materialBatch());
+  host.rows.set("materials", materialHistory(4999)); host.bump("materials");
+  await assert.rejects(first.submit(), /10000 行/);
+  assert.equal(first.preview, null);
+  assert.equal(host.getPending().requestId, requestId);
+  assert.equal(host.getPending().phase, "prepared");
+  assert.equal(submits(host), 0);
+  first.api.dispose();
+  let fault = "denied";
+  const cold = await open(t, host, message => {
+    if (message.method === "data.query" && message.params.collection === "tbl_projects" && fault === "denied")
+      return {error:{code:"plugin_read_denied", message:"项目读取拒绝"}};
+    const reply = host.respond(message);
+    if (message.method === "transaction.preview" && message.params.refresh && fault === "during") host.bump("projects");
+    return reply;
+  });
+  await cold.configureRules();
+  await assert.rejects(cold.refreshPrepared(), /项目读取拒绝/);
+  assert.equal(cold.canDiscard, true);
+  fault = "";
+  await assert.rejects(cold.refreshPrepared(), /10000 行/);
+  assert.equal(previews81(host).length, 1);
+  assert.equal(cold.preview, null);
+  host.rows.set("materials", materialHistory(40)); host.bump("materials");
+  fault = "during";
+  await assert.rejects(cold.refreshPrepared(), /变化/);
+  assert.equal(cold.preview, null);
+  assert.equal(submits(host), 0);
+  fault = "";
+  const refreshed = await cold.refreshPrepared();
+  assert.equal(refreshed.requestId, requestId);
+  assert.deepEqual(refreshed.plan, materialBatch());
+  assert.ok(previews81(host).slice(1).every(m => m.params.requestId === requestId && m.params.refresh));
+  assert.equal(submits(host), 0);
+  assert.equal((await cold.submit()).status, "applied");
+  assert.equal(submits(host), 1);
+});
+
+test("原预览被换成同笔数的其它物料时禁用确认，避免将原文当作宿主结果", async t => {
+  const host = managerHost();
+  const session = await open(t, host, message => {
+    const reply = host.respond(message);
+    if (message.method === "transaction.preview") {
+      reply.result.plan = structuredClone(reply.result.plan);
+      reply.result.plan.operations[0].values.name = "被替换";
+    }
+    return reply;
+  });
+  await session.configureRules();
+  await assert.rejects(session.prepare(materialBatch()), /计划|清单/);
+  assert.equal(session.preview, null);
+  await assert.rejects(session.submit());
+  assert.equal(submits(host), 0);
+});
+
+for (const fault of ["完整返回", "来源未读全", "读取后版本变化", "同一条记录返回两次"]) test("普通快照按整表总数和完整版本核对 · " + fault, async t => {
+  const host = managerHost();
+  let opened, released = 0;
+  const session = await open(t, host, message => {
+    if (message.method === "snapshot.open") {
+      const sources = message.params.sources.map(({query:{collection,fields}}) => {
+        const count = collection !== "tbl_materials" ? 0 : fault === "同一条记录返回两次" ? 2 : 1;
+        return {collection,fields,computedFields:[],filteredRows:count,
+          totalRows:collection === "tbl_materials" && fault === "来源未读全" ? count + 1 : count,complete:true};
+      });
+      const versions = host.respond({method:"data.versions",params:{sources}}).result.versions;
+      opened = {contract:"vibetable.plugin-snapshot.v1", snapshotId:"synthetic", sources, versions,
+        expiresAt:new Date(Date.now() + 300000).toISOString()};
+      return {result:opened};
+    }
+    if (message.method === "snapshot.readBatch") {
+      const chunks = opened.sources.map(({collection,fields,filteredRows}) => {
+        const items = Array.from({length:filteredRows}, () =>
+          Object.fromEntries(fields.map(field => [field,field === "id" ? "same" : null])));
+        return {collection,items,complete:true,rowGuards:items.length ? {same:"same-row"} : {},nextOffset:null};
+      });
+      return {result:{snapshotId:opened.snapshotId, chunks, next:null, versions:opened.versions}};
+    }
+    if (message.method === "snapshot.release") {
+      if (!released && fault === "读取后版本变化") host.bump("projects");
+      released++;
+      return {result:{released:true}};
+    }
+    return host.respond(message);
+  });
+  await session.configureRules();
+  if (fault === "完整返回") {
+    assert.equal((await session.prepare(materialBatch())).status, "prepared");
+    assert.equal(released, 1);
+    assert.equal(previews81(host).length, 1);
+    return;
+  }
+  await assert.rejects(session.prepare(materialBatch()), /变化|不完整|重复/);
+  assert.ok(released > 0);
+  assert.equal(previews81(host).length, 0);
+  assert.equal(host.getPending(), null);
+});
+
+test("取消凭据写回失败后再次核验也检查容量，不能恢复已无法确认的原预览", async t => {
+  const host = managerHost({submit:"cancelled"});
+  const session = await open(t, host);
+  await session.configureRules();
+  await session.prepare(materialBatch());
+  host.hooks.setDenied = value => value.phase === "prepared" ? denied : null;
+  await assert.rejects(session.submit(), {evidence:"not-committed"});
+  host.hooks.setDenied = null;
+  host.rows.set("materials", materialHistory(4999)); host.bump("materials");
+  await assert.rejects(session.recover(), /10000 行/);
+  assert.equal(session.pending.phase, "prepared");
+  assert.equal(session.canDiscard, true);
+  assert.equal(session.preview, null);
+  assert.equal(submits(host), 1);
+});
+
+test("清单预览后另处建档，按最新编号阻止整批提交并保留原请求", async t => {
+  const host = managerHost();
+  const session = await open(t, host);
+  await session.configureRules();
+  const plan = materialListPlan(checkMaterialList("0007\t合成材料\t\t米\n7\t合成零件\t\t件"));
+  const preview = await session.prepare(plan);
+  host.rows.set("materials", [{id:"other", values:{code:"7",name:"另一处建档",unit:"套"}}]);
+  host.bump("materials");
+  await assert.rejects(session.submit(), /第 2 行.*物料编号已建/);
+  assert.equal(submits(host), 0);
+  assert.equal(session.preview, null);
+  assert.equal(session.canDiscard, true);
+  assert.equal(host.getPending().requestId, preview.requestId);
+  await assert.rejects(session.refreshPrepared(), /第 2 行.*物料编号已建/);
+  assert.equal(previews81(host).length, 1);
+});
+
+test("取消写回的容量核对迟到，不得重新恢复已经核验为应用的原请求", async t => {
+  const host = managerHost({submit:"cancelled"});
+  const arrived = Promise.withResolvers(), release = Promise.withResolvers();
+  let hold = false;
+  const session = await open(t, host, message => {
+    const reply = host.respond(message);
+    if (!hold || message.method !== "data.versions") return reply;
+    hold = false;
+    arrived.resolve();
+    return release.promise.then(() => reply);
+  });
+  await session.configureRules();
+  await session.prepare(materialBatch());
+  host.hooks.setDenied = value => value.phase === "prepared" ? denied : null;
+  await assert.rejects(session.submit(), {evidence:"not-committed"});
+  host.hooks.setDenied = null;
+  hold = true;
+  const old = assert.rejects(session.recover(), /状态已变化|当前原请求不符/);
+  await arrived.promise;
+  try {
+    host.markApplied();
+    assert.equal((await session.recover()).status, "applied");
+  } finally { release.resolve(); }
+  await old;
+  assert.equal(host.getPending(), null);
+  assert.equal(session.pending, null);
+  assert.equal(submits(host), 1);
+});

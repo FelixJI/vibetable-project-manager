@@ -1,9 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -17,6 +19,154 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 	"github.com/vibetable/vibetable/sidecar/internal/transactionrules"
 )
+
+// 从插件实际的文本检查与计划生产入口取得完整计划。不能用合成宿主替代唯一规则和提交。
+func materialBatchPlan(t *testing.T, seventh string, history map[string]map[string]any) transactionPlan {
+	t.Helper()
+	executable, root := os.Getenv("PMVT_NODE_EXECUTABLE"), os.Getenv("PMVT_PLUGIN_ROOT")
+	if executable == "" || root == "" {
+		t.Fatal("use tests/run-authority-probe.mjs --planning")
+	}
+	command := exec.CommandContext(t.Context(), executable, "--input-type=module", "--eval", `
+import { readFileSync } from "node:fs";
+const history = Object.entries(JSON.parse(readFileSync(0, "utf8")) ?? {}).map(([id, values]) => ({id, values}));
+import {materialList} from "./tests/helpers/material-list.mjs";
+const { text } = materialList(process.argv[1]);
+import assert from "node:assert/strict";
+import {checkMaterialList, materialListPlan} from "./plugin/src/material-list.ts";
+import {checkMaterialCapacity} from "./plugin/src/material-capacity.ts";
+import {MODEL_DECLARATION} from "./plugin/src/domain/binding.ts";
+const tables = Object.fromEntries(MODEL_DECLARATION.entities.map(({key}) => [key, []]));
+tables.materials = history;
+const plan = materialListPlan(checkMaterialList(text, history));
+checkMaterialCapacity(tables, plan);
+if (history.length === 4500) {
+  const excess = Array.from({length:600}, (_, i) => ["NEW-" + (i+1), "批量配件", "", "件"].join("\t")).join("\n");
+  const tooMany = materialListPlan(checkMaterialList(excess, history));
+  assert.equal(tooMany.operations.length, 600);
+  assert.throws(() => checkMaterialCapacity(tables, tooMany), /物料清单.*10200 行/);
+}
+process.stdout.write(JSON.stringify(plan));
+`, seventh)
+	encoded, err := json.Marshal(history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command.Stdin = bytes.NewReader(encoded)
+	command.Dir = root
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("material plan: %v: %s", err, stderr.String())
+	}
+	var plan transactionPlan
+	if err := json.Unmarshal(output, &plan); err != nil {
+		t.Fatalf("material plan: %v: %s", err, output)
+	}
+	if len(plan.Operations) != 30 || plan.Operations[6].Values["code"] != seventh || plan.Operations[29].Values["code"] != "7" {
+		t.Fatal("unexpected batch, order or code")
+	}
+	return plan
+}
+
+func TestPMVTMaterialBatch(t *testing.T) {
+	f := planningAuthorityFixture(t)
+	type values = map[string]any
+	plan := materialBatchPlan(t, "0007", nil)
+	prepared, err := f.call("transaction.preview", values{"plan": plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	losing := prepared.(transactionPreview)
+	if len(losing.NewIDs["materials"]) != 30 || len(losing.Plan.Operations) != 30 {
+		t.Fatal("preview did not cover the complete batch")
+	}
+	winner := f.submit(t, planningPlan(f, planningCreate("materials", "single", values{"code": "0007", "name": "已建合成配件", "unit": "套"}))).NewIDs["materials"]["single"]
+	baseline := transactionBusinessSnapshot(t, f)
+	if _, err = f.call("transaction.commit", values{"requestId": losing.RequestID}); err == nil || !strings.Contains(err.Error(), "unique_violation") {
+		t.Fatalf("expected duplicate code rejection on commit: %v", err)
+	}
+	if transactionBusinessSnapshot(t, f) != baseline {
+		t.Fatal("conflict changed business state")
+	}
+	t.Log("after preview, another material claimed 0007. No part of the losing batch persisted:", err)
+	planningReject(t, f, plan, "unique_violation")
+	registration := transactionrules.Registration{WorkspaceID: f.workspace, PluginID: f.input.PluginID, InstallationID: f.input.InstallationID, Declaration: f.declaration, Bindings: f.model.Bindings}
+	history, err := registration.Read(t.Context(), f.pb)
+	if err != nil || len(history["materials"]) != 1 || history["materials"][winner]["code"] != "0007" {
+		t.Fatalf("missing the first writer when reviewing the corrected list: %v", err)
+	}
+	corrected := materialBatchPlan(t, "0007-B", history["materials"])
+	applied := f.submit(t, corrected)
+	if applied.RequestID == losing.RequestID || applied.Status != "applied" || applied.Receipt.ChangeSetID == "" || len(applied.Receipt.Rows) != 30 || len(applied.NewIDs["materials"]) != 30 {
+		t.Fatal("expected one applied receipt covering all thirty materials")
+	}
+	if planningField(t, f, "materials", winner, "name") != "已建合成配件" {
+		t.Fatal("prior material changed")
+	}
+	seen := map[string]bool{}
+	for _, op := range corrected.Operations {
+		id := applied.NewIDs["materials"][op.TempID]
+		if id == "" || id == winner || seen[id] {
+			t.Fatal("invalid new identity", op.TempID)
+		}
+		seen[id] = true
+		for _, key := range []string{"code", "name", "unit", "spec"} {
+			if got := planningField(t, f, "materials", id, key); got != op.Values[key] {
+				t.Fatalf("row %s %s: expected %#v, got %#v", op.TempID, key, op.Values[key], got)
+			}
+		}
+	}
+	beforeStatus := transactionBusinessSnapshot(t, f)
+	status, err := f.call("transaction.status", values{"requestId": applied.RequestID})
+	if err != nil || !reflect.DeepEqual(applied, status) || transactionBusinessSnapshot(t, f) != beforeStatus {
+		t.Fatalf("status must recover original receipt without writing again: %v", err)
+	}
+	t.Log("one request, 30 distinct new materials, pre-existing 0007 preserved, original receipt recovered")
+}
+
+// 已有历史只在合成夹具里分批建。用户的一份清单必须始终是一次提交。
+func TestPMVTMaterialBatchCapacity(t *testing.T) {
+	f := planningAuthorityFixture(t)
+	type values = map[string]any
+	for offset := 0; offset < 4500; offset += 900 {
+		batch := make([]transactionOperation, 900)
+		for i := range batch {
+			code := fmt.Sprintf("QA-%06d", offset+i+1)
+			batch[i] = planningCreate("materials", fmt.Sprintf("m_%d", i+1),
+				values{"code": code, "name": "合成配件 " + code, "unit": "件", "spec": nil})
+		}
+		saved := f.submit(t, planningPlan(f, batch...))
+		if len(saved.Receipt.Rows) != 900 || len(saved.NewIDs["materials"]) != 900 {
+			t.Fatal("failed to prepare history")
+		}
+	}
+	registration := transactionrules.Registration{WorkspaceID: f.workspace, PluginID: f.input.PluginID, InstallationID: f.input.InstallationID, Declaration: f.declaration, Bindings: f.model.Bindings}
+	all, err := registration.Read(t.Context(), f.pb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := all["materials"]
+	if len(history) != 4500 {
+		t.Fatal("incomplete registered material history", len(history))
+	}
+	for _, values := range history {
+		if len(values) != 1 || values["code"] == nil {
+			t.Fatal("capacity must cover the fields read by the registered rules")
+		}
+	}
+	saved := f.submit(t, materialBatchPlan(t, "0007", history))
+	if len(saved.Receipt.Rows) != 30 || len(saved.NewIDs["materials"]) != 30 {
+		t.Fatal("expected one complete batch of 30")
+	}
+	project := f.submit(t, planningPlan(f, planningCreate("projects", "next", values{"code": "QA-P", "name": "建档后项目"})))
+	after, err := registration.Read(t.Context(), f.pb)
+	if err != nil || len(after["materials"]) != 4530 || len(after["projects"]) != 1 || len(project.NewIDs["projects"]) != 1 {
+		t.Fatalf("ordinary follow-up write failed: %v", err)
+	}
+	t.Log("4500 prior materials, 600 blocked at preflight, 30 in one application, next project saved")
+}
 
 // 用真实原子事务写入合成历史，验证普通快照达到容量上限后分页仍能收齐物料。
 func TestPMVTLargeWorkspace(t *testing.T) {

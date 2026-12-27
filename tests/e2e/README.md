@@ -217,6 +217,8 @@ node tests/run-authority-probe.mjs --invoice '^TestPMVTInvoiceRedCompetition$'
 支持正式 0.5.0/model4/40 实体/v6/192 规则/65 decimal，以及 0.6.0/model5/44 实体/v7/202 规则/67 decimal。旧 0.4.0 或规则声明不符时，探针在创建 overlay 和运行 PocketBase 前返回 `WAITING_DEPENDENCY`。使用正式固定宿主复验红申请先确认与原蓝先更正两种提交时序，并核对关闭记录、原申请范围和已有实际红票归属。真实临时 PocketBase 探针与完整 Host 资格以正式提交的运行输出为准。
 ## 报表与预算
 
+使用 `--overview` 的报表样本，热开与冷重开在建档中输入「合成图号」找到 QA7-A。计划、指令、实际交付、申请与真实票面按同一图号筛选后选择原物料。核对回车不默选、无匹配时保留已选项及清除后返回焦点。窄屏核对真实控件位置，保留 `material-search-*.json` 和截图。用保存后的 `reports-seed.json` 与冷开原表核对同一身份、用量、客户码及原票面内容。
+
 以已提交的模型 v5 候选和 0.5.0 正式版本建立两个安装包。新装与升级各自使用独立合成工作区，均执行报表热跑和关闭后的冷重开。
 
 ```powershell

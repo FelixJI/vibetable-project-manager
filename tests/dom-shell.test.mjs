@@ -5493,3 +5493,264 @@ test("单行清单冷开只能从同一请求刷新核对，核验期间和读�
   ]);
   assert.deepEqual(cold.pageErrors, []);
 });
+
+function specificationMaterials() {
+  const material = (id, code, spec, unit = "件") => lookupRow(id, { code, name: "定位组件", spec, unit });
+  return [
+    ...Array.from({ length: 120 }, (_, index) => {
+      const drawing = 120 - index;
+      const code = drawing === 87 ? "A-0008" : "Z-" + String(index + 1).padStart(4, "0");
+      return material("drawing-" + drawing, code, "QA-DWG-" + String(drawing).padStart(3, "0"));
+    }),
+    material("drawing-repeat", "QA-重复", "定位图号-QA-DWG-087-" + "长" + "UNBROKEN".repeat(12), "米"),
+    material("drawing-blank", "000012", null, "套"),
+  ];
+}
+
+async function openSpecificationEntry(shell, entry) {
+  const section = ["requests", "actual"].includes(entry) ? "invoicing" : entry;
+  shell.click(shell.navButton(section));
+  await flush(8);
+  if (entry === "projects") {
+    selectValue(shell, "entity-select", "materials");
+    await flush(8);
+  } else if (entry === "planning") {
+    selectValue(shell, "planning-view", "source");
+    selectValue(shell, "planning-package", "pkg1");
+  } else if (entry === "delivery") {
+    selectValue(shell, "delivery-view", "editor");
+    selectValue(shell, "delivery-package", "pkg1");
+  } else {
+    if (entry === "actual") selectValue(shell, "invoice-view", "actual");
+    shell.click(shell.$("invoice-new"));
+  }
+}
+
+for (const [entry, pickerId] of [["projects", "record"], ["planning", "source-material"],
+  ["delivery", "line-material"], ["requests", "invoice-line-material"], ["actual", "invoice-line-material"]]) {
+  test("真实应用壳按图号找同名物料、保留候选身份 " + entry, async t => {
+    const { shell, host } = await lookupShell(t);
+    host.rows.get("materials").push(...specificationMaterials(),
+      lookupRow("double-space", { code: "SP  A", name: "空格样例", spec: "图甲", unit: "件" }),
+      lookupRow("literal-space", { code: "SP␠␠A", name: "空格样例", spec: "图甲", unit: "件" }),
+      lookupRow("single-space", { code: "SP A", name: "空格样例", spec: "图甲", unit: "件" }));
+    host.rows.get("agreements")[0].values.customer = "pty1";
+    host.rows.set("customer_material_codes", [lookupRow("drawing-code-87", { material: "drawing-87", party: "pty1", agreement: "agr1", code: "QA-CUSTOMER-87" })]);
+    shell.click(shell.$("rules-configure"));
+    await flush(8);
+    await openSpecificationEntry(shell, entry);
+    const search = shell.$(pickerId + "-search");
+    assert.ok(search, "应有图号筛选框");
+    const catalog = entry === "projects", select = catalog ? null : shell.$(pickerId);
+    const candidates = () => catalog
+      ? [...shell.$("record-list").querySelectorAll("button")].map(button => [button.dataset.record, button.textContent])
+      : [...select.options].filter(option => option.value).map(option => [option.value, option.textContent]);
+    const selected = () => catalog
+      ? shell.$("record-list").querySelector('[aria-current="true"]')?.dataset.record
+      : select.value;
+    const start = host.calls.length;
+    const docWindow = shell.doc.defaultView;
+    shell.type(search, "空格样例");
+    assert.deepEqual(new Set(candidates().map(([, label]) => label.split(" · ")[0])), new Set(["SP A", "SP␠␠A", "SP\\␠\\␠A"]));
+    shell.type(search, "SP  A");
+    assert.deepEqual(candidates().map(([id]) => id), ["double-space"]);
+    assert.match(candidates()[0][1], /SP␠␠A/);
+    shell.type(search, "定位组件");
+    assert.equal(candidates().length, catalog ? 50 : 122);
+    shell.type(search, "qa-dwg-087");
+    assert.deepEqual(candidates().map(([id]) => id), ["drawing-87", "drawing-repeat"]);
+    assert.match(candidates()[0][1], /A-0008.*定位组件.*QA-DWG-087.*件/);
+    assert.match(candidates()[1][1], /QA-重复.*定位组件.*定位图号-QA-DWG-087-长.*米/);
+    assert.equal(selected(), catalog ? undefined : "");
+    for (const ctrlKey of [false, true]) {
+      const key = new docWindow.KeyboardEvent("keydown", { key: "Enter", ctrlKey, bubbles: true, cancelable: true });
+      assert.equal(search.dispatchEvent(key), false, "回车及预览快捷键仅留在筛选框");
+    }
+    assert.equal(selected(), catalog ? undefined : "");
+    shell.type(search, "000012");
+    assert.deepEqual(candidates().map(([id]) => id), ["drawing-blank"]);
+    assert.match(candidates()[0][1], /000012.*无规格.*套/);
+    search.dispatchEvent(new docWindow.CompositionEvent("compositionstart", { bubbles: true }));
+    shell.type(search, "定");
+    assert.deepEqual(candidates().map(([id]) => id), ["drawing-blank"]);
+    search.value = "定位图号";
+    search.dispatchEvent(new docWindow.CompositionEvent("compositionend", { bubbles: true }));
+    assert.deepEqual(candidates().map(([id]) => id), ["drawing-repeat"]);
+    shell.type(search, "qa-dwg-087");
+    if (catalog) {
+      shell.click(shell.$("record-list").querySelector('[data-record="drawing-87"]'));
+      assert.equal(shell.$("field-spec").value, "QA-DWG-087");
+      assert.equal(shell.$("field-unit").value, "件");
+    } else {
+      selectValue(shell, pickerId, "drawing-87");
+    }
+    shell.type(search, "没有这个物料");
+    assert.match(shell.$(catalog ? "record-count" : pickerId + "-matches").textContent, /没有匹配.*当前所选物料不匹配筛选/);
+    if (catalog) {
+      assert.equal(shell.$("field-code").value, "A-0008");
+      assert.equal(candidates().length, 0);
+      shell.type(search, "");
+    } else {
+      assert.deepEqual(candidates().map(([id]) => id), ["drawing-87"]);
+      assert.equal(select.value, "drawing-87");
+      shell.click(shell.$(pickerId + "-clear"));
+      assert.equal(search.value, "");
+      assert.equal(select.value, "drawing-87");
+      assert.equal(shell.doc.activeElement, search);
+    }
+    assert.equal(host.calls.length, start);
+
+    if (catalog) {
+      shell.type(shell.$("field-spec"), "手工输入的新图号");
+      shell.type(search, "定位组件");
+      shell.click([...shell.$("record-pages").querySelectorAll("button")].find(button => button.textContent === "下一页"));
+      assert.match(shell.$("record-pages").textContent, /51–100 \/ 122/);
+      assert.equal(shell.$("field-spec").value, "手工输入的新图号");
+      assert.equal(host.calls.length, start);
+      return;
+    }
+
+    const quantityId = entry === "planning" ? "source-quantity" : entry === "delivery" ? "line-quantity" : "invoice-line-quantity";
+    const prefix = entry === "delivery" ? "line-" : "invoice-line-";
+    if (entry === "planning") {
+      shell.type(shell.$("source-code"), "QA-DWG-SOURCE");
+      shell.type(shell.$("source-note"), "合成依据");
+      selectValue(shell, "source-currency", "CNY");
+    } else {
+      shell.type(shell.$(prefix + "price"), "10.2215");
+      shell.type(shell.$(prefix + "rate"), "0");
+    }
+    if (entry === "delivery") {
+      shell.type(shell.$("document-no"), "QA-DWG-DELIVERY");
+      shell.type(shell.$("document-date"), "2026-02-04");
+    }
+    if (entry === "requests" || entry === "actual") {
+      shell.type(shell.$("invoice-number"), entry === "actual" ? "QA-DWG-PAPER" : "QA-DWG-REQUEST");
+      shell.type(shell.$("invoice-date"), "2026-02-04");
+      if (entry === "actual") {
+        shell.type(shell.$("invoice-line-name"), "合成票面名称");
+        shell.type(shell.$("invoice-line-spec"), "合成票面规格");
+        shell.type(shell.$("invoice-line-unit"), "组");
+        shell.type(shell.$("invoice-line-net"), "20.44");
+        shell.type(shell.$("invoice-line-tax-amount"), "0.00");
+        shell.type(shell.$("invoice-line-gross"), "20.44");
+      } else {
+        selectValue(shell, "invoice-agreement", "agr1");
+      }
+    }
+    shell.type(shell.$(quantityId), "2");
+    shell.type(search, "定位图号");
+    selectValue(shell, pickerId, "drawing-repeat");
+    assert.equal(select.value, "drawing-repeat");
+    if (entry === "planning") assert.equal(shell.$("source-unit").textContent, "米");
+    if (entry === "requests") assert.equal(shell.$("invoice-line-unit").value, "米");
+    shell.type(search, "A-0008");
+    selectValue(shell, pickerId, "drawing-87");
+    if (entry === "planning") assert.equal(shell.$("source-unit").textContent, "件");
+    if (entry === "requests") {
+      assert.equal(shell.$("invoice-line-customer").value, "QA-CUSTOMER-87");
+      shell.type(shell.$("invoice-line-customer"), "QA-MANUAL-87");
+    }
+    shell.type(search, "空匹配");
+    assert.equal(shell.$(quantityId).value, "2");
+    if (entry !== "planning") assert.equal(shell.$(prefix + "price").value, "10.2215");
+    if (entry === "requests") assert.equal(shell.$("invoice-line-customer").value, "QA-MANUAL-87");
+    if (entry === "actual") {
+      assert.equal(shell.$("invoice-line-name").value, "合成票面名称");
+      assert.equal(shell.$("invoice-line-spec").value, "合成票面规格");
+      assert.equal(shell.$("invoice-line-unit").value, "组");
+    }
+    assert.equal(host.calls.length, start, "只有明确预览才访问宿主");
+
+    const [add, save, entity] = {
+      planning: [null, "source-confirm", "obligations"],
+      delivery: ["line-add", "delivery-save-draft", "delivery_lines"],
+      requests: ["invoice-line-add", "invoice-save-draft", "invoice_request_lines"],
+      actual: ["invoice-line-add", "invoice-save", "actual_invoice_lines"],
+    }[entry];
+    if (add) shell.click(shell.$(add));
+    if (entry === "requests") {
+      shell.type(search, "定位图号");
+      selectValue(shell, pickerId, "drawing-repeat");
+      shell.type(shell.$(quantityId), "3");
+      shell.type(shell.$("invoice-line-customer"), "QA-SECOND");
+      shell.click(shell.$(add));
+      shell.click(shell.doc.querySelector("#invoice-edit-lines tr:first-child button"));
+      assert.equal(select.value, "drawing-87", "编辑旧行可恢复当前筛选外的原物料 ID");
+      assert.equal(shell.$("invoice-line-customer").value, "QA-MANUAL-87");
+      assert.equal(shell.$(quantityId).value, "2");
+      assert.match(shell.$(pickerId + "-matches").textContent, /当前所选物料不匹配筛选/);
+    }
+    shell.click(shell.$(save));
+    await flush(8);
+    assert.equal(host.getPending()?.phase, "prepared", shell.$(entry === "planning" ? "planning-feedback" : entry === "delivery" ? "delivery-feedback" : "invoice-feedback").textContent || shell.$("error").textContent);
+    const row = host.calls.findLast(call => call.method === "transaction.preview").params.plan.operations.find(op => op.entity === entity).values;
+    assert.equal(row.material, "drawing-87");
+    assert.equal(Number(row.quantity), 2);
+    if (entry !== "planning") assert.equal(row.unit_price, "10.2215");
+    if (entry === "planning" || entry === "delivery") assert.equal(row.unit, "件");
+    if (entry === "requests") {
+      assert.equal(row.customer_material_code, "QA-MANUAL-87");
+      assert.equal(row.material_name, "定位组件");
+      assert.equal(row.material_unit, "件");
+    }
+    if (entry === "actual") {
+      assert.deepEqual([row.face_name, row.face_spec, row.face_unit, row.net_amount, row.tax_amount, row.gross_amount],
+        ["合成票面名称", "合成票面规格", "组", "2044", "0", "2044"]);
+    }
+    assert.deepEqual(shell.pageErrors, []);
+  });
+}
+
+
+for (const [entry, pickerId] of [["projects", "record"], ["planning", "source-material"],
+  ["delivery", "line-material"], ["requests", "invoice-line-material"]]) {
+  test("刷新和拒读后不展示失效图号，恢复后仅用新资料 " + entry, async t => {
+    let denied = false;
+    const { shell, host } = await lookupShell(t, { intercept: message => {
+      if (denied && message.method === "data.versions" && message.params.sources.some(source => source.collection === "tbl_materials"))
+        return { error: { code: "plugin_read_denied", message: "合成物料拒读" } };
+    } });
+    const materials = host.rows.get("materials");
+    materials.push(...specificationMaterials());
+    shell.click(shell.$("rules-configure"));
+    await flush(8);
+    await openSpecificationEntry(shell, entry);
+    const search = shell.$(pickerId + "-search"), catalog = entry === "projects";
+    const choices = () => catalog ? shell.$("record-list") : shell.$(pickerId);
+    shell.type(search, "QA-DWG-087");
+    assert.match(choices().textContent, /A-0008/);
+    assert.match(choices().textContent, /QA-重复/);
+    shell.click(shell.navButton("settings"));
+    await flush(8);
+    if (entry === "requests") {
+      assert.equal(shell.$("leave").hidden, false, "原有新建申请草稿仍需明确放弃");
+      shell.click(shell.$("leave-confirm"));
+      await flush(8);
+    } else {
+      assert.equal(shell.$("leave").hidden, true, "筛选本身没有打开离开确认");
+    }
+
+    denied = true;
+    await openSpecificationEntry(shell, entry);
+    assert.match(shell.$("error").textContent, /合成物料拒读/);
+    assert.doesNotMatch(choices().textContent, /A-0008|QA-重复|QA-DWG-087/);
+    shell.type(search, "定位");
+    assert.doesNotMatch(choices().textContent, /定位组件/);
+
+    materials.splice(materials.findIndex(row => row.id === "drawing-repeat"), 1);
+    Object.assign(materials.find(row => row.id === "drawing-87").values, { code: "A-0600", spec: "QA-DWG-改号", unit: "箱" });
+    host.bump("materials");
+    denied = false;
+    shell.click(shell.navButton("settings"));
+    await flush(8);
+    await openSpecificationEntry(shell, entry);
+    shell.type(search, "QA-DWG-087");
+    assert.doesNotMatch(choices().textContent, /A-0008|QA-重复|QA-DWG-087/);
+    shell.type(search, "QA-DWG-改号");
+    assert.match(choices().textContent, /A-0600.*QA-DWG-改号.*箱/);
+    assert.equal(catalog ? choices().querySelector("button").dataset.record : choices().options[1].value, "drawing-87");
+    assert.equal(host.calls.some(call => /^transaction\.(preview|submit)$/.test(call.method)), false);
+    assert.deepEqual(shell.pageErrors, []);
+  });
+}

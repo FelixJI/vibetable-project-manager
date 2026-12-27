@@ -439,6 +439,7 @@ export async function runUpgradeQualification({
       return runReportFlow({ page, frame, owner, workspace: seed.workspace, bindings: current.bindings, hostRead, observeTable, check,
         saveRecord, confirmTransaction, native, expectation, settle, observed, verifyOriginalRetention: input.profile === "overview",
         verifyDeliveryDraft: input.profile === "overview",
+        verifyMaterialSearch: input.profile === "overview",
         verifyCatalogReferences: input.profile === "overview",
         verifyBudgetRollover: input.profile === "overview",
         verifyInvoiceRounding: input.profile === "overview" && !!seed.oldBindings.followup_cases, captureBusiness: () => capture(business) });

@@ -121,6 +121,23 @@ input[type="checkbox"] { width: 17px; min-height: 0; height: 17px; margin: 0; ve
 .section-heading > :is(h2, h3, p), .fields p, .ov-actions { margin-block: 0; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(208px, 100%), 1fr)); gap: var(--pmvt-gap); }
 .form-grid + .form-grid { margin-block-start: var(--pmvt-gap); }
+.material-picker { display: grid; gap: 6px; align-content: start; min-inline-size: 0; }
+.material-picker select, .material-query input { min-inline-size: 0; }
+.material-picker select { text-overflow: ellipsis; }
+.material-query { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; }
+.material-matches { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+@supports (appearance: base-select) and selector(::picker(select)) {
+  .material-picker select, .material-picker select::picker(select) { appearance: base-select; }
+  .material-picker select::picker(select) {
+    max-inline-size: min(44rem, calc(100vw - 24px));
+    max-block-size: min(24rem, 50vh);
+    border: 1px solid var(--vt-plugin-border);
+    border-radius: 6px;
+    background: var(--vt-plugin-bg);
+    color: var(--vt-plugin-text);
+  }
+  .material-picker option { white-space: normal; overflow-wrap: anywhere; padding: 6px 10px; }
+}
 .form-grid label, aside > label, #invoicing label {
   display: flex; flex-direction: column; gap: 5px; min-inline-size: 0; font-size: 13px; font-weight: 550;
 }
@@ -138,6 +155,7 @@ legend { padding-inline: 6px; font-weight: 650; }
 .manager-grid aside > label + label { margin-top: var(--pmvt-gap); }
 .manager-grid > div .section-heading { margin-top: 0; }
 .manager-grid h3 { margin: 0; }
+#record-selection { overflow-wrap: anywhere; }
 #extension-result { max-height: 45vh; overflow: auto; }
 #extension-result p { margin: 0; padding: 7px; border-bottom: 1px solid var(--pmvt-rule); overflow-wrap: anywhere; }
 .record-list { list-style: none; padding: 3px; max-height: clamp(180px, 30vh, 360px); margin: 0 -3px; overflow: auto; }

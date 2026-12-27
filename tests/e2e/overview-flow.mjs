@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { awaitPreparedRequestId, logicalRows, physicalFields } from "./delivery-flow.mjs";
 
+import { checkDashboardView, dashboardViewport, openDashboardLookup, verifyDashboard } from "./dashboard-view.mjs";
 import { verifyOverviewGac } from "./overview-gac.mjs";
 import { verifyProjectPackages } from "./project-packages.mjs";
 import { verifyNarrowComparison, verifyQuantityComparison } from "./overview-quantities.mjs";
@@ -35,6 +36,7 @@ export async function runOverviewFlow({ page, frame, owner, workspace, bindings,
     return result;
   }
   await nav("overview").click(); await ready();
+  await check("首次切入仪表盘，核实当前范围、实际交付与查单待办入口", () => verifyDashboard(page, frame, owner, hot));
   await at("ov-project").selectOption(report.ids.project);
   await at("ov-package").selectOption(report.ids.pkg);
   await at("ov-period-start").fill("2026-12-25");
@@ -88,8 +90,14 @@ export async function runOverviewFlow({ page, frame, owner, workspace, bindings,
     await nav("dashboard").click(); await ready();
     assert.equal(await at("ov-material").inputValue(), ids.material);
     assert.equal(await quantity(), "3");
+    const picked = await dashboardViewport(page, frame, owner, hot ? "dashboard-selected-light" : "dashboard-selected-dark");
+    checkDashboardView(picked, true);
+    await at("ov-toggle").press("Enter");
     await at("ov-scope-state").scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(owner.runRoot, hot ? "direct-material-light.png" : "direct-material-dark.png") });
+    await at("ov-toggle").press("Enter");
+    assert.equal(await at("ov-effective-scope").innerText(), picked.scope.text);
+    assert.equal(await quantity(), "3");
     await nav("overview").click(); await ready();
     await actual.locator('button[data-ov-action="trace"]').click();
     for (const [entity, id] of [["materials", ids.material], ["obligations", ids.obligation], ["delivery_documents", ids.actual]]) {
@@ -128,6 +136,7 @@ export async function runOverviewFlow({ page, frame, owner, workspace, bindings,
     const origin = hot ? "overview" : "dashboard";
     if (!hot) await nav(origin).click();
     await ready();
+    if (!hot) await openDashboardLookup(frame);
     assert.equal(await search.inputValue(), "", "查单词不写入工作区，冷开不恢复");
     const entities = ["delivery_documents", "invoice_requests", "actual_invoices"];
     const readDocuments = () => capture(Object.fromEntries(entities.map(key => [key, bindings[key]])));
@@ -146,6 +155,7 @@ export async function runOverviewFlow({ page, frame, owner, workspace, bindings,
     const filters = ["ov-project", "ov-package", "ov-period-start", "ov-period-end", "ov-as-of"];
     const selection = () => Promise.all(filters.map(id => at(id).inputValue()));
     const original = await selection();
+    const range = await at("ov-effective-scope").textContent();
     const cards = await at("ov-metrics").innerText();
     await search.fill("qa7-");
     assert.equal(await matches.count(), 4);
@@ -170,6 +180,7 @@ export async function runOverviewFlow({ page, frame, owner, workspace, bindings,
       assert.equal(await search.inputValue(), "qa7-");
       assert.equal(await match.evaluate(button => button === document.activeElement), true, "返回应聚焦原匹配项");
       assert.deepEqual(await selection(), original);
+      assert.equal(await at("ov-effective-scope").textContent(), range);
       assert.equal(await at("ov-metrics").innerText(), cards);
     }
     await at("ov-document-clear").press("Enter");

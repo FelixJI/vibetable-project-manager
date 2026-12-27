@@ -379,10 +379,28 @@ td button + button { margin-inline-start: 6px; }
 #ov-filters button { flex: 1 1 auto; min-height: var(--pmvt-control-height); padding-inline: 5px; }
 #ov-reset { color: var(--pmvt-action); }
 #ov-scope-state { grid-column: 1 / -1; margin: 0; }
+#ov-budget-detail { grid-column: 1 / -1; margin: 0; }
+#ov-effective-scope {
+  padding: 8px var(--pmvt-gap) 10px;
+  border-inline-start: 3px solid var(--pmvt-action);
+  border-radius: var(--vt-plugin-radius);
+  background: var(--vt-plugin-surface);
+}
+#ov-effective-scope[data-stale] { border-color: var(--vt-plugin-danger); }
+#ov-effective-scope h4 { margin: 0 0 5px; }
+#ov-effective-scope dl {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: 6px 14px; margin: 0;
+}
+#ov-effective-scope dt { color: var(--vt-plugin-text-muted); font-size: 13px; }
+#ov-effective-scope dd { margin: 0; font-weight: 550; overflow-wrap: anywhere; }
+#ov-effective-scope dl > :nth-last-child(2) { grid-column: span 2; }
+#ov-effective-scope dl > :nth-last-child(-n+2) dd { font-variant-numeric: tabular-nums; }
 #ov-jump { flex: 1 1 auto; gap: 2px 12px; }
 #ov-jump button { background: transparent; color: var(--pmvt-action); border: 0; padding-inline: 0; }
 #ov-jump button:hover { text-decoration: underline; text-underline-offset: 3px; }
-#ov-metrics-state { margin-block: -4px var(--pmvt-gap); }
+.ov-metrics-status { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; margin-block: 6px var(--pmvt-gap); }
+#ov-metrics-state { margin: 0; }
 .segments { display: flex; padding: 3px; background: var(--vt-plugin-surface); border-radius: var(--vt-plugin-radius); }
 .segments button { font-size: 13px; min-height: 28px; padding: 3px 12px; color: var(--vt-plugin-text-muted); border-color: transparent; background: transparent; }
 .segments button[aria-pressed="true"] { color: var(--pmvt-action); font-weight: 650; background: var(--vt-plugin-bg); border-color: var(--pmvt-rule); }
@@ -531,8 +549,7 @@ td button + button { margin-inline-start: 6px; }
   #nav svg { display: none; }
   #nav button { padding-inline: 6px; }
   #ov-filters { padding: 10px; }
-  .ov-header #ov-feedback { order: 3; flex-basis: 100%; }
-  #ov-toggle { margin-inline-start: auto; }
+  .ov-header #ov-feedback { order: 1; flex-basis: 100%; }
   .ov-metrics > li { padding: 8px; }
   .ov-metric-heading { font-size: 13px; }
   .ov-metric-number { font-size: 20px; }
@@ -541,6 +558,7 @@ td button + button { margin-inline-start: 6px; }
 }
 @media (max-width: 380px) {
   .ov-metrics { grid-template-columns: minmax(0, 1fr); }
+  #ov-effective-scope dl > :nth-last-child(2) { grid-column: 1 / -1; }
   #ov-filters :is(input, select) { padding-inline: 4px; font-size: 13px; }
   #ov-case-filters label { flex: 1 1 9rem; }
 }

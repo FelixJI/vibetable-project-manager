@@ -4321,6 +4321,7 @@ test("同号原单从数量核对打开后返回原行，变化后撤下旧入�
     shell.click(shell.$("document-lookup-return"));
     await flush(8);
     assert.equal(shell.doc.activeElement, detail(id));
+    assert.equal(shell.$("ov-document-lookup").hidden, true, "从数量核对返回时保持查单收起");
     assert.equal(shell.$("ov-document-search").value, "DLV-1");
     assert.equal(shell.$("ov-quantity-search").value, "DLV-1");
   }
@@ -4397,14 +4398,23 @@ test("查单跨统计范围、四种业务、同号和同 ID，结果和业务�
   await flush(8);
   assert.equal(results.hidden, true);
   assert.equal(results.childElementCount, 0);
+  assert.equal(shell.$("ov-filters").hidden, true);
+  assert.equal(shell.$("ov-document-lookup").hidden, true);
+  shell.click(shell.$("ov-toggle"));
   shell.$("ov-project").value = "proj2";
   shell.$("ov-project").dispatchEvent(new shell.doc.defaultView.Event("change", { bubbles: true }));
+  shell.click(shell.$("ov-toggle"));
   const stats = shell.$("ov-metrics").textContent;
+  const scope = shell.$("ov-effective-scope").textContent;
+  assert.match(scope, /项目.*另一项目/s);
   const reports = host.calls.length;
+  shell.click(shell.$("ov-lookup-toggle"));
+  assert.equal(shell.doc.activeElement, search);
   shell.type(search, "  lOoK-dUp  ");
   assert.equal(host.calls.length, reports);
   assert.equal(shell.$("ov-project").value, "proj2");
   assert.equal(shell.$("ov-metrics").textContent, stats);
+  assert.equal(shell.$("ov-effective-scope").textContent, scope);
   assert.match(shell.$("ov-document-state").textContent, /找到 210 笔/);
   assert.deepEqual([...results.querySelectorAll("button")].slice(0, 6).map(button => [button.dataset.documentEntity, button.dataset.documentId]),
     [["delivery_documents", "ins"], ["delivery_documents", "same-key"], ["delivery_documents", "dup-delivery"],
@@ -4440,6 +4450,9 @@ test("查单跨统计范围、四种业务、同号和同 ID，结果和业务�
   assert.equal(shell.doc.activeElement, delivery("same-key"));
   assert.equal(search.value.trim(), "lOoK-dUp");
   assert.equal(shell.$("ov-project").value, "proj2");
+  assert.equal(shell.$("ov-filters").hidden, true);
+  assert.equal(shell.$("ov-document-lookup").hidden, false);
+  assert.equal(shell.$("ov-effective-scope").textContent, scope);
 
   shell.click(shell.navButton("overview"));
   assert.equal(shell.panel("overview").hidden, false);
@@ -4490,6 +4503,7 @@ test("旧按钮、删改单据、重读失败和权限撤销均拒绝定位，�
   const paper = () => lookupResult(shell, "actual_invoices", "paper-key");
   shell.click(shell.$("ov-refresh"));
   await flush(8);
+  shell.click(shell.$("ov-lookup-toggle"));
   shell.type(search, "DUP");
   const old = paper();
   shell.type(search, "LOOK");
@@ -4779,6 +4793,7 @@ test("返回查单时先隐藏旧行，已撤销的权限不能恢复旧结果",
   shell.click(shell.$("ov-refresh"));
   await flush(8);
   const search = shell.$("ov-document-search");
+  shell.click(shell.$("ov-lookup-toggle"));
   shell.type(search, "LOOK");
   const previousStatus = shell.$("status").textContent;
   shell.click(lookupResult(shell, "actual_invoices", "paper-key"));

@@ -86,6 +86,15 @@ const METRIC_LABELS: Readonly<Record<OverviewMetricKey, string>> = {
   "invoice.unassigned": "票面未分配金额", "invoice.pending": "欠开金额", "invoice.pendingQuantity": "欠开数量",
   "budget.sales": "销售预算", "budget.cost": "成本预算",
 };
+const SCOPE_CHOICES = {
+  "ov-project": ["项目", "projectId", "projects", "code", "name"],
+  "ov-agreement": ["合同", "agreementId", "agreements", "code", "name"],
+  "ov-package": ["包件", "packageId", "packages", "code", "name"],
+  "ov-material": ["物料", "materialId", "materials", "code", "name", "spec", "unit"],
+  "ov-budget": ["预算版本", "budgetProfileId", "budget_profiles", "label", "month"],
+} as const;
+type ScopeChoice = keyof typeof SCOPE_CHOICES;
+const SCOPE_INPUTS = Object.keys(SCOPE_CHOICES) as ScopeChoice[];
 const TERMS_INLINE_LIMIT = 12;
 /** 条款选项值 `<kind>:<termsId>`：kind 固定为 standard_terms / special_terms，按首个冒号拆分，记录 id 可含冒号。 */
 const TERMS_SEP = ":";
@@ -114,6 +123,7 @@ const TEMPLATE = `
   <h2 id="ov-heading">总览</h2>
   <p id="ov-feedback" class="muted" role="status"></p>
   <button id="ov-toggle" type="button" aria-expanded="true" aria-controls="ov-filters" data-help="收起筛选区后，会继续按已选范围统计。">收起筛选</button>
+  <button id="ov-lookup-toggle" type="button" aria-expanded="true" aria-controls="ov-document-lookup">收起查单</button>
   <button id="ov-refresh" type="button" class="primary" data-help="重新读取授权工作区，核对所有来源的最新版本。">刷新数据</button>
 </div>
 <form id="ov-filters" class="form-grid" aria-label="统计筛选" autocomplete="off" novalidate>
@@ -132,8 +142,8 @@ const TEMPLATE = `
     <button id="ov-reset" type="button" data-help="清除搜索、项目范围和预算选择，恢复本月及今天。保留条款选择和草稿。">重置</button>
   </div>
   <p id="ov-scope-state" class="muted" role="status">尚未读取</p>
+  <dl id="ov-budget-detail" class="detail" hidden></dl>
 </form>
-<dl id="ov-budget-detail" class="detail" hidden></dl>
 <section id="ov-document-lookup" aria-labelledby="ov-document-heading">
   <h3 id="ov-document-heading">按单号查单</h3>
   <p id="ov-document-scope" class="muted">搜索整个已读取工作区的发货指令、交付单据、开票申请和真实票据。上方统计筛选不影响查单。</p>
@@ -160,7 +170,14 @@ const TEMPLATE = `
       <button type="button" data-group="completion" aria-pressed="false" data-help="按各自计数单位查看整列批的执行进度。">列批进度</button>
     </div>
   </div>
-  <p id="ov-metrics-state" class="muted" role="status">尚未读取</p>
+  <section id="ov-effective-scope" aria-labelledby="ov-effective-scope-title" hidden>
+    <h4 id="ov-effective-scope-title"></h4>
+    <dl id="ov-effective-scope-list"></dl>
+  </section>
+  <div class="ov-metrics-status">
+    <p id="ov-metrics-state" class="muted" role="status">尚未读取</p>
+    <button id="ov-empty-projects" type="button" hidden>前往项目与合同</button>
+  </div>
   <ul id="ov-metrics" class="ov-metrics" hidden></ul>
   <details id="ov-bands" class="detail" data-ov-full><summary>指标计算说明（事实来源 / 期间 / 单位 / 用途 / 规则 / 完整性）</summary>
     <div class="table-scroll" tabindex="0" role="region" aria-label="指标计算说明"><table class="report-table"><caption class="sr-only">指标计算说明</caption><thead><tr><th scope="col">指标类别</th><th scope="col">事实来源</th><th scope="col">期间</th><th scope="col">单位</th><th scope="col">用途</th><th scope="col">规则版本</th><th scope="col">完整性</th><th scope="col">问题</th></tr></thead><tbody id="ov-band-rows"></tbody></table></div>
@@ -360,7 +377,8 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
   let dataset: OverviewDataset | null = null;
   let board: followup.FollowupBoard | null = null;
   /** 最近一次成功计算所用的输入：行容器引用 + 输入指纹（inputsKey），以及同一组输入下得到的范围判定。无变化刷新只在两者都与当前一致时复用计算结果与 DOM。 */
-  let computed: { rows: Readonly<Record<string, readonly AuthorityRow[]>>; inputs: string; termsKey: string; metricScope: boolean } | null = null;
+  let computed: { rows: Readonly<Record<string, readonly AuthorityRow[]>>; inputs: string; termsKey: string; metricScope: boolean;
+    scopeLabels: readonly (readonly [string, string])[] } | null = null;
   let loaded = false, busy = false, stale = false, dataVersion = "", readAt = "", readCount = 0, computeError = "", snapshotValue: OverviewSnapshot | null = null;
   let refreshFailed = false, readSequence = 0;
   /** #596 后台预备：只在首次正式打开时作为「上轮快照」交给读取层核对复用；读取成功、模型未完成、撤权 / 绑定失效或卸载后丢弃（瞬态失败保留供重试）。 */
@@ -368,6 +386,7 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
   let cachedModel: Authority["model"] = null;
   let appliedRefresh: { message: string; affectedCollections: ReadonlySet<string>; warning: string } | null = null;
   let view: OverviewView = "overview";
+  const disclosures = { overview: { filters: true, lookup: true }, dashboard: { filters: false, lookup: false } };
   let editor: Editor | null = null;
   let milestoneBase: AuthorityRow | undefined;
   let extensionRequest = 0;
@@ -638,26 +657,48 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
     if (projectId !== null) return projectId === current.project;
     return agreementId !== null && current.boundAgreements.has(agreementId);
   }
+  // 重名判定使用已授权的完整实体列表，搜索收窄候选时同一记录的标签保持不变。
+  const scopeChoiceCache = new Map<ScopeChoice, { rows: readonly AuthorityRow[]; labels: ReadonlyMap<string, string> }>();
+  function scopeChoiceLabels(id: ScopeChoice, source = records): ReadonlyMap<string, string> {
+    const [, , entity, ...fields] = SCOPE_CHOICES[id], all = source(entity);
+    let labels = scopeChoiceCache.get(id);
+    if (labels?.rows !== all) {
+      const counts = new Map<string, number>();
+      const entries = all.map(row => {
+        const label = describe(row, ...fields);
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+        return [row.id, label] as const;
+      });
+      labels = { rows: all, labels: new Map(entries.map(([key, label]) => [key,
+        label === "全部" || counts.get(label)! > 1 ? `${label} · 记录 ID ${key}` : label])) };
+      scopeChoiceCache.set(id, labels);
+    }
+    return labels.labels;
+  }
+  function scopeChoices(id: ScopeChoice, candidates: readonly AuthorityRow[], source = records): readonly Choice[] {
+    const labels = scopeChoiceLabels(id, source);
+    return candidates.map(row => [row.id, labels.get(row.id) ?? row.id]);
+  }
   /** 搜索保留范围内的已选项。刷新来源时也保留有草稿的原选包件，供用户核对。 */
   function renderChoices(hierarchyChanged = false): void {
     // 聚合拒算时，仅数量核对与这些筛选候选使用本次完整读取。其他统计保持失效，编辑器仍禁用。
     const read = rejectedRead?.model === authority.model && authority.model?.status === "completed" ? rejectedRead : undefined;
     const current = scope(read?.rows), shown = candidates(current);
-    const choices = (id: string, within: readonly AuthorityRow[], rows: readonly AuthorityRow[], ...fields: string[]): readonly Choice[] => {
+    const retainSelected = (id: string, within: readonly AuthorityRow[], hits: readonly AuthorityRow[]): readonly AuthorityRow[] => {
       const chosen = value(id);
-      const kept = chosen && !rows.some(row => row.id === chosen) ? within.find(row => row.id === chosen) ?? null : null;
-      return [...rows, ...(kept ? [kept] : [])].map((row): Choice => [row.id, describe(row, ...fields)]);
+      const kept = chosen && !hits.some(row => row.id === chosen) ? within.find(row => row.id === chosen) : undefined;
+      return kept ? [...hits, kept] : hits;
     };
-    const projects = choices("ov-project", current.records("projects"), shown.projects, "code", "name");
-    const agreements = choices("ov-agreement", current.agreements, shown.agreements, "code", "name");
-    const packages = choices("ov-package", current.packages, shown.packages, "code", "name");
-    const materials = choices("ov-material", current.materials, shown.materials, "code", "name", "spec", "unit");
+    const projects = scopeChoices("ov-project", retainSelected("ov-project", current.records("projects"), shown.projects), current.records);
+    const agreements = scopeChoices("ov-agreement", retainSelected("ov-agreement", current.agreements, shown.agreements), current.records);
+    const packages = scopeChoices("ov-package", retainSelected("ov-package", current.packages, shown.packages), current.records);
+    const materials = scopeChoices("ov-material", retainSelected("ov-material", current.materials, shown.materials), current.records);
     setOptions(select("ov-project"), projects, "全部");
     setOptions(select("ov-agreement"), agreements, "全部");
     setOptions(select("ov-package"), packages, "全部");
     setOptions(select("ov-material"), materials, "全部");
     const milestone = select("ov-ms-package"), prior = milestone.value;
-    const milestoneChoices = read ? [] : choices("ov-ms-package", current.packages, shown.packages, "code", "name");
+    const milestoneChoices = read ? [] : scopeChoices("ov-package", retainSelected("ov-ms-package", current.packages, shown.packages));
     // 只选过包件时，显式切换上级会清除不匹配的候选。录入过里程碑后保留原目标，避免把内容转给其他包件。
     const editing = value("ov-ms-kind") || value("ov-ms-date") || value("ov-ms-evidence") || value("ov-ms-action") === "clear";
     const keepDraft = drafts.has("milestone") && (!hierarchyChanged || editing) && prior && !milestoneChoices.some(([id]) => id === prior);
@@ -677,7 +718,7 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
     };
   }
   function budgetOptions(): { budget?: ReturnType<typeof readBudgetProfile> } {
-    setOptions(select("ov-budget"), records("budget_profiles").map(row => [row.id, describe(row, "label", "month")]), "全部");
+    setOptions(select("ov-budget"), scopeChoices("ov-budget", records("budget_profiles")), "未选择");
     const chosen = value("ov-budget"), detail = node("ov-budget-detail");
     detail.hidden = true;
     detail.replaceChildren();
@@ -720,11 +761,17 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
         ? board : followup.followupBoard(rows, selection.asOf, Object.fromEntries(terms));
       if (stale) status("筛选已更新，当前来源版本 " + dataVersion + "。");
       dataset = nextDataset; board = nextBoard; stale = false; computeError = "";
-      computed = { rows, inputs: inputsKey(termsKey), termsKey, metricScope: hasMetricScope() };
+      // 用投影实际采用的身份和日期生成摘要，控件的候选搜索与未通过校验的输入都不会覆盖它。
+      const scopeLabels: (readonly [string, string])[] = SCOPE_INPUTS.map(inputId => {
+        const [label, dimension] = SCOPE_CHOICES[inputId], id = nextDataset.selection[dimension];
+        return [label, id ? scopeChoiceLabels(inputId).get(id) ?? id : inputId === "ov-budget" ? "未选择" : "全部"];
+      });
+      scopeLabels.push(["期间", `${selection.from} 至 ${selection.to}`], ["截至日", selection.asOf]);
+      computed = { rows, inputs: inputsKey(termsKey), termsKey, metricScope: hasMetricScope(), scopeLabels };
     } catch (error) {
       stale = true;
       computeError = error instanceof InvalidField ? "" : message(error);
-      status(message(error) + " 当前显示上一次计算结果。", true);
+      status(message(error) + (computed ? " 当前显示上一次计算结果。" : " 暂无可用的计算结果。"), true);
       if (error instanceof InvalidField) { expandFilters(true); error.input.setAttribute("aria-invalid", "true"); error.input.focus(); }
     }
     renderAll(); availability();
@@ -732,7 +779,7 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
   function clearSnapshot(): void {
     ++readSequence;
     rejectedRead = undefined;
-    materialCache = undefined; scopeCache = undefined;
+    materialCache = undefined; scopeCache = undefined; scopeChoiceCache.clear();
     rows = {}; revisions = {}; projections = {}; vectors = {}; dataset = null; board = null; computed = null; snapshotValue = null; cachedModel = null;
     prepared = undefined;
     node("ov-read-details").textContent = "";
@@ -858,16 +905,33 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
 
   // ── 渲染：全部来自 buildOverview / followupBoard 的真实返回值；键控复用，不重建节点 ────────────
   function renderAll(): void {
-    const current = scope(), metricScope = hasMetricScope(current);
+    const current = scope(), metricScope = computed?.metricScope ?? false;
+    renderEffectiveScope();
     renderMetadata(); renderMetrics(metricScope); renderBands(); renderAlerts(); renderSections(); renderTerms(current); renderIssues(current); renderCases(current); renderMetricsState(metricScope);
   }
+  function renderEffectiveScope(): void {
+    const summary = node("ov-effective-scope");
+    summary.hidden = computed === null;
+    summary.toggleAttribute("data-stale", stale && computed !== null);
+    updateText(node("ov-effective-scope-title"), computed ? stale ? "上次计算范围" : "统计范围" : "");
+    const entries = computed?.scopeLabels.map(([label, content]) => {
+      const entry = el("div");
+      entry.append(el("dt", undefined, label), el("dd", undefined, content));
+      return entry;
+    }) ?? [];
+    node("ov-effective-scope-list").replaceChildren(...entries);
+  }
   function renderMetricsState(metricScope: boolean): void {
+    const narrowed = SCOPE_INPUTS.some(id => value(id));
+    button("ov-empty-projects").toggleAttribute("hidden", !loaded || stale || metricScope || narrowed);
     node("ov-metrics-state").textContent = !loaded ? "尚未读取。选择“刷新数据”读取工作区指标。"
-      : stale ? computeError ? `来源数据无法计算：${computeError}；显示上一次计算结果，请刷新或修正来源。` : projectionIsCurrent() ? "筛选无效，显示上一次计算结果；请修正标红的筛选。"
+      : stale ? !computed ? "暂无可用的计算结果。请按上面的提示核对后重试。"
+        : computeError ? `来源数据无法计算：${computeError}；显示上一次计算结果，请刷新或修正来源。`
+        : projectionIsCurrent() ? "筛选无效，显示上一次计算结果；请修正标红的筛选。"
         : "筛选无效，显示上一次计算结果；请修正标红的筛选后查看最新来源和明细。"
-      : !metricScope ? value("ov-project") || value("ov-agreement") || value("ov-package")
+      : !metricScope ? narrowed
         ? "当前筛选范围暂无可统计的数据。请调整筛选条件，空白不代表数值为零。"
-        : "暂无可统计的数据。请在「项目与合同」中补充项目和包件，保存后返回这里刷新。"
+        : "暂无可统计的数据。请在「项目与合同」补充项目和包件，保存后返回这里刷新。"
       : `读取 ${dataVersion}（${readAt}）；点击“查看来源”可核对原始记录和版本。`;
   }
   function renderMetadata(): void { renderMetadataList(); renderRevisionRows(); }
@@ -2062,6 +2126,8 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
     if (extensionModel !== authority.model) resetExtensionPicker();
     const completed = authority.model?.status === "completed", blocked = busy || authority.pending !== null;
     button("ov-refresh").disabled = blocked || !completed;
+    button("ov-lookup-toggle").disabled = busy;
+    button("ov-empty-projects").disabled = blocked || !completed;
     extensionAvailability();
     node<HTMLFieldSetElement>("ov-editor-fields").disabled = !completed || !loaded || stale || blocked;
     button("ov-edit-save").disabled = editor === null;
@@ -2093,6 +2159,9 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
   function mount(next: HTMLElement, nextView: OverviewView = view): void {
     view = nextView;
     root.dataset.view = nextView;
+    const { filters, lookup } = disclosures[view];
+    expandFilters(filters);
+    expandLookup(lookup);
     if (loaded) renderSectionState();
     node("ov-heading").textContent = nextView === "dashboard" ? "仪表盘" : "总览";
     if (root.parentNode !== next) next.append(root);
@@ -2115,10 +2184,19 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
     input("ov-period-end").value = end;
     input("ov-as-of").value = offset === 0 ? localDate(now) : end;
   }
+  function setDisclosure(id: string, panelId: string, expanded: boolean, caption: string): void {
+    node(panelId).hidden = !expanded;
+    const trigger = button(id);
+    trigger.setAttribute("aria-expanded", String(expanded));
+    updateText(trigger, caption);
+  }
   function expandFilters(expanded: boolean): void {
-    node("ov-filters").hidden = !expanded;
-    button("ov-toggle").setAttribute("aria-expanded", String(expanded));
-    button("ov-toggle").textContent = expanded ? "收起筛选" : "展开筛选";
+    disclosures[view].filters = expanded;
+    setDisclosure("ov-toggle", "ov-filters", expanded, expanded ? "收起筛选" : "展开筛选");
+  }
+  function expandLookup(expanded: boolean): void {
+    disclosures[view].lookup = expanded;
+    setDisclosure("ov-lookup-toggle", "ov-document-lookup", expanded, expanded ? "收起查单" : "按单号查单");
   }
   for (const control of node("ov-jump").querySelectorAll("button")) {
     const heading = node(control.getAttribute("aria-controls")!);
@@ -2127,7 +2205,17 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
       heading.scrollIntoView?.({ block: "start" });
     };
   }
-  button("ov-toggle").onclick = () => expandFilters(!!node("ov-filters").hidden);
+  button("ov-toggle").onclick = () => {
+    const expanded = !disclosures[view].filters;
+    expandFilters(expanded);
+    node(expanded ? "ov-search" : "ov-toggle").focus();
+  };
+  button("ov-lookup-toggle").onclick = () => {
+    const expanded = !disclosures[view].lookup;
+    expandLookup(expanded);
+    node(expanded ? "ov-document-search" : "ov-lookup-toggle").focus();
+  };
+  button("ov-empty-projects").onclick = () => doc.querySelector<HTMLButtonElement>('#nav [data-section="projects"]')?.click();
   node("ov-document-search").addEventListener("input", renderDocumentLookup);
   button("ov-document-clear").onclick = () => {
     const search = node<HTMLInputElement>("ov-document-search");

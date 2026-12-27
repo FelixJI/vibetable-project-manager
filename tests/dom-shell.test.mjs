@@ -6021,6 +6021,46 @@ test("批量重读的迟到结果遇到项目变化，旧分页和等待期间�
   assert.deepEqual(shell.pageErrors, []);
 });
 
+for (const when of ["刷新前", "刷新中", "提交前"]) test("包件预览核对暂时失败后仍按原项目拦截改号：" + when, async t => {
+  const host = dossierFixture();
+  const rename = () => {
+    host.rows.get("projects")[3].values.code = "PROJECT-RENAMED";
+    host.bump("projects");
+  };
+  const respond = host.respond;
+  host.respond = message => {
+    if (when === "刷新中" && message.method === "transaction.status") rename();
+    if (message.method === "transaction.preview" && !message.params.refresh)
+      Object.assign(host.fault, {method:"data.query", table:"tbl_projects", code:"plugin_request_failed"});
+    return respond(message);
+  };
+  const shell = await openCatalog(t, host);
+  await openDossier(shell, 3);
+  shell.click(shell.$("record-new")); await flush(14);
+  shell.type(shell.$("field-code"), "K-RETRY");
+  shell.click(shell.$("record-save")); await flush(14);
+  assert.match(shell.$("error").textContent, /原请求的资料核对未通过/);
+  const pending = host.getPending();
+  assert.equal(pending.phase, "prepared");
+  assert.equal(shell.$("transaction-project").hidden, true);
+  delete host.fault.method;
+  shell.click(shell.$("settings-shortcut")); await flush(8);
+  assert.equal(shell.$("transaction-submit").disabled, true);
+  if (when === "提交前") {
+    shell.click(shell.$("transaction-refresh")); await flush(14);
+    assert.equal(shell.$("transaction-submit").disabled, false, shell.$("error").textContent);
+    assert.match(shell.$("transaction-project").textContent, /P-SYN-003.*合成同名项目/);
+  }
+  if (when !== "刷新中") rename();
+  shell.click(shell.$(when === "提交前" ? "transaction-submit" : "transaction-refresh")); await flush(14);
+  assert.match(shell.$("error").textContent, /当前项目已删除、改号或变更/);
+  assert.equal(host.getPending().requestId, pending.requestId);
+  assert.equal(shell.$("transaction-project").hidden, true);
+  assert.equal(shell.$("transaction-submit").disabled, true);
+  assert.equal(host.writes().length, when === "刷新前" ? 1 : 2);
+  assert.deepEqual(shell.pageErrors, []);
+});
+
 test("预览后原项目改号，确认前停留在原请求核验，放弃后不恢复所属项目", async t => {
   const host = dossierFixture();
   const shell = await openCatalog(t, host);

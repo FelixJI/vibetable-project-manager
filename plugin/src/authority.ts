@@ -290,6 +290,9 @@ export class Authority {
   }
   // 核对结果只附着在本会话那一份宿主预览上。换请求、冷开或撤下预览都不复用其展示。
   private catalogChecks = new WeakMap<TransactionPreview, {snapshot: OverviewWorkspaceSnapshot; review: CatalogReview}>();
+  get catalogReviewSnapshot(): OverviewWorkspaceSnapshot | undefined {
+    return this.ready && this.preview ? this.catalogChecks.get(this.preview)?.snapshot : undefined;
+  }
   get catalogReview(): CatalogReview | undefined {
     return this.ready && this.preview ? this.catalogChecks.get(this.preview)?.review : undefined;
   }

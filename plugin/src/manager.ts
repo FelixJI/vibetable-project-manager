@@ -307,7 +307,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       control.disabled = busy || pending || !recordSnapshot;
     $("record-pages").inert = busy || pending;
     const transactionProject = $("transaction-project");
-    const previewProject = pending && scopedPreview && scopedPreview.scope === packageScope && !authority.catalogPreviewBlocked
+    const previewProject = pending && authority.preview && scopedPreview && scopedPreview.scope === packageScope && !authority.catalogPreviewBlocked
       ? (scopedPreview.destination ?? scopedPreview.scope.project).row : undefined;
     transactionProject.hidden = !previewProject;
     transactionProject.textContent = previewProject ? "所属项目：" + labelProject(previewProject) : "";
@@ -835,6 +835,16 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     invalidatePackageScope(problem);
     throw new Error(problem);
   }
+  function verifyPreviewScope(): void {
+    if (!scopedPreview) return;
+    // 宿主响应期间项目仍可能变化。用生成确认明细的同一份资料复核，不显示相互矛盾的归属。
+    const snapshot = authority.catalogReviewSnapshot;
+    if (!snapshot) {
+      invalidatePackageScope();
+      throw new Error(recordProblem);
+    }
+    checkPackageScope(snapshot, scopedPreview);
+  }
   function withdrawStaleScopedCatalog(snapshot: OverviewWorkspaceSnapshot): void {
     if (!packageScope) return;
     const shared = ["packages", "agreements"];
@@ -966,11 +976,15 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     else if (refreshDrafts) await refreshTerms();
     if (!loadedOnly && !termsSnapshot && draftsInProgress.has("terms")) await refreshTerms();
   }
-  async function prepare(plan: TransactionPlan, after: NonNullable<typeof afterApplied>): Promise<void> {
+  async function prepare(plan: TransactionPlan, after: NonNullable<typeof afterApplied>, selection?: ScopedPackage): Promise<void> {
     try { await authority.prepare(plan); }
     catch (error) {
       if (error instanceof PendingCatalogError) {
-        if (authority.pending) afterApplied = after;
+        // 宿主已签发原请求时，资料核对失败也必须保留刷新和提交所需的原项目依据。
+        if (authority.pending) {
+          afterApplied = after;
+          scopedPreview = selection;
+        }
         throw error;
       }
       if (isMaterialListPlan(plan) && error instanceof PluginCapabilityError &&
@@ -981,6 +995,8 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       throw new Error(describeCommitFailure(error, "preview", null).message);
     }
     afterApplied = after;
+    scopedPreview = selection;
+    verifyPreviewScope();
     report(authority.preview && !reportReview.canConfirm(authority.preview)
       ? "签发预览已返回，业务数据尚未保存。请到设置查看待签发核对。"
       : "预览已就绪，业务数据尚未保存。请到设置核对后确认保存。");
@@ -1249,8 +1265,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
         selection = {scope, row, destination};
         await readScopedPackages(selection, true);
       }
-      await prepare(catalogPlan(entity,values,row), refreshSavedRecords);
-      scopedPreview = selection;
+      await prepare(catalogPlan(entity,values,row), refreshSavedRecords, selection);
     });
   };
   $("material-list-open").onclick = () => {
@@ -1453,7 +1468,8 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
     else report(`原请求状态：${result?.status ?? "无待处理请求"}。没有自动提交。`);
   });
   $("transaction-refresh").onclick = () => void act(async () => {
-    if (scopedPreview && authority.preview) await readScopedPackages(scopedPreview, true);
+    if (scopedPreview && authority.pending?.phase === "prepared" && !authority.catalogPreviewBlocked)
+      await readScopedPackages(scopedPreview, true);
     let result;
     try { result = await reviewTransition(() => authority.refreshPrepared()); }
     catch (error) {
@@ -1462,6 +1478,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
       throw new Error(commitFailure(error, "refresh"));
     }
     if (result.status === "applied") return finishApplied("原请求已应用。", result);
+    if (result.status === "prepared") verifyPreviewScope();
     if (result.status === "prepared") report(reportReview.canConfirm(result)
       ? "已显式刷新同一请求预览。请重新核对后确认保存，没有自动提交。"
       : "已显式刷新同一请求预览。请查看待签发核对，没有自动提交。");

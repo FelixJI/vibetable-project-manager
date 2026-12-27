@@ -6,7 +6,7 @@ import { isInstructionPhase, readDeliveryPhase } from "./domain/delivery.ts";
 import { ids } from "./domain/ids.ts";
 import { DomainError } from "./domain/rules.ts";
 import type { SourceRef } from "./domain/allocation.ts";
-import { allocateInvoiceLine, allocateRequestSources, cancelRequest, closeRequest, closeRequestQuantity, closeRequestRemaining, confirmRequest, correctActualInvoice, correctInvoiceAllocation, registerActualInvoice, registerInvoiceRequest, validateInvoiceFacts, type InvoiceFacts, type RequestSourceShare } from "./domain/invoice.ts";
+import { allocateInvoiceLine, allocateRequestSources, cancelRequest, closeRequest, closeRequestQuantity, closeRequestRemaining, confirmRequest, correctActualInvoice, correctInvoiceAllocation, registerActualInvoice, registerInvoiceRequest, validateInvoiceFacts, invoiceAllocationIssues, type InvoiceFacts, type InvoiceRequest, type RequestStatus, type RequestSourceShare } from "./domain/invoice.ts";
 export const invoiceEntities = [
   "invoice_requests", "invoice_request_lines", "invoice_request_sources", "actual_invoices", "actual_invoice_lines", "invoice_allocations", "invoice_adjustments"
 ] as const;
@@ -142,28 +142,66 @@ export function invoiceFactsFromRows(data: InvoiceRows): InvoiceFacts {
   for (const entity of invoiceEntities)
     if (!data[entity])
       throw new Error("开票模型尚未升级，保存保持禁用");
-  const requests = groupBy(rowsOf(data, "invoice_request_lines"), line => text(line, "request"));
-  const actual = groupBy(rowsOf(data, "actual_invoice_lines"), line => text(line, "invoice"));
-  const delivery = groupBy(rowsOf(data, "delivery_lines"), line => text(line, "document"));
+  const facts = decodeInvoiceRows(data);
+  validateInvoiceFacts(facts);
+  return facts;
+}
+
+/** 仅供数量核对：无法解码的记录按关联标记，不让一张缺项票据遮住其他来源的累计超额。 */
+export function invoiceQuantityIssues(data: InvoiceRows, requestStatus: (request: InvoiceRequest, id: string) => RequestStatus | "unknown") {
+  const failed = new Set<AuthorityRow>();
+  const facts = decodeInvoiceRows(data, row => failed.add(row));
+  const failedEvents = new Set(rowsOf(data, "invoice_adjustments").filter(row => failed.has(row) && row.values.request_source)
+    .map(row => row.values.request_source));
+  const requests = facts.requests.flatMap(request => {
+    const status = requestStatus(request, canonical(request.id, prefixes.invoice_requests));
+    return status === "unknown" ? [] : [{ ...request, status }];
+  });
+  const problems = invoiceAllocationIssues({ ...facts, requests });
+  const issues = new Map<string, string[]>();
+  for (const row of rowsOf(data, "invoice_allocations")) {
+    const reasons = problems.get(invoiceIds.allocation(row.id)) ?? [];
+    if (failed.has(row)) reasons.push("实票分配信息不完整");
+    if (failedEvents.has(row.values.application_source)) reasons.push("申请来源处置依据不完整");
+    if (reasons.length) issues.set(row.id, reasons);
+  }
+  return issues;
+}
+
+// 严格读取仍在原处抛出首个错误；局部诊断不发布解码后的事实，也不读取无关的交付文档索引。
+function decodeInvoiceRows(data: InvoiceRows, onInvalid?: (row: AuthorityRow) => void): InvoiceFacts {
+  function read<T>(table: Entity, decode: (row: AuthorityRow) => T): T[] {
+    if (!onInvalid) return rowsOf(data, table).map(decode);
+    const items: T[] = [];
+    for (const row of rowsOf(data, table)) {
+      try { items.push(decode(row)); }
+      catch { onInvalid(row); }
+    }
+    return items;
+  }
+  const parent = (line: AuthorityRow, name: string) => onInvalid ? line.values[name] : text(line, name);
+  const requests = groupBy(rowsOf(data, "invoice_request_lines"), line => parent(line, "request"));
+  const actual = groupBy(rowsOf(data, "actual_invoice_lines"), line => parent(line, "invoice"));
+  const delivery = groupBy(onInvalid ? [] : rowsOf(data, "delivery_lines"), line => text(line, "document"));
   const facts: InvoiceFacts = {
-    requests: rowsOf(data, "invoice_requests").map(row => ({
+    requests: read("invoice_requests", row => ({
       id: invoiceIds.request(row.id), kind: "invoiceRequest", direction: choice(row, "direction", ["blue", "red"]), requestNo: text(row, "request_no"), date: text(row, "date"), currency: text(row, "currency"), projectId: optional(row, "project", invoiceIds.project), packageId: optional(row, "package", invoiceIds.package), agreementId: optional(row, "agreement", invoiceIds.agreement), customerCode: nullable(row, "customer_code"), status: choice(row, "status", ["draft", "confirmed", "closed", "cancelled"]), lineIds: orderedLineIds(requests.get(row.id), invoiceIds.requestLine)
     })),
-    requestLines: rowsOf(data, "invoice_request_lines").map(row => ({
+    requestLines: read("invoice_request_lines", row => ({
       id: invoiceIds.requestLine(row.id), requestId: invoiceIds.request(text(row, "request")), order: order(row), basis: choice(row, "basis", ["quantity", "amount"]), quantity: nullable(row, "quantity"), expectedNetAmount: nullable(row, "net_amount"), expectedTaxAmount: nullable(row, "tax_amount"), expectedGrossAmount: nullable(row, "gross_amount"), currency: text(row, "currency"), materialId: optional(row, "material", invoiceIds.material), customerMaterialCode: nullable(row, "customer_material_code"), materialName: text(row, "material_name"), materialUnit: text(row, "material_unit"), priceSnapshot: {
         taxBasis: choice(row, "tax_basis", ["exclusive", "inclusive"]), unitPrice: nullable(row, "unit_price"), inclusiveUnitPrice: nullable(row, "inclusive_unit_price"), taxRate: nullable(row, "tax_rate")
       }
     })),
-    requestSources: rowsOf(data, "invoice_request_sources").map(row => ({
+    requestSources: read("invoice_request_sources", row => ({
       id: invoiceIds.source(row.id), requestLineId: invoiceIds.requestLine(text(row, "request_line")), source: sourceRef(data, row), originalBlueAllocationId: optional(row, "original_blue_allocation", invoiceIds.allocation), quantity: text(row, "quantity"), netAmount: text(row, "net_amount"), taxAmount: text(row, "tax_amount"), grossAmount: text(row, "gross_amount"), projectId: optional(row, "project", invoiceIds.project), packageId: optional(row, "package", invoiceIds.package), agreementId: optional(row, "agreement", invoiceIds.agreement), obligationId: optional(row, "obligation", invoiceIds.obligation), planVersionId: optional(row, "plan_version", invoiceIds.planVersion), planItemId: optional(row, "plan_item", invoiceIds.planItem)
     })),
-    invoices: rowsOf(data, "actual_invoices").map(row => ({
+    invoices: read("actual_invoices", row => ({
       id: invoiceIds.invoice(row.id), kind: "actualInvoice", direction: choice(row, "direction", ["blue", "red"]), invoiceNo: text(row, "invoice_no"), invoiceCode: nullable(row, "invoice_code"), date: text(row, "date"), currency: text(row, "currency"), signConvention: choice(row, "sign_convention", ["signed", "magnitude"]), originalInvoiceId: optional(row, "original_invoice", invoiceIds.invoice), agreementId: optional(row, "agreement", invoiceIds.agreement), packageId: optional(row, "package", invoiceIds.package), lineIds: orderedLineIds(actual.get(row.id), invoiceIds.actualLine)
     })),
-    invoiceLines: rowsOf(data, "actual_invoice_lines").map(row => ({
+    invoiceLines: read("actual_invoice_lines", row => ({
       id: invoiceIds.actualLine(row.id), invoiceId: invoiceIds.invoice(text(row, "invoice")), order: order(row), faceName: text(row, "face_name"), faceSpec: nullable(row, "face_spec"), faceUnit: nullable(row, "face_unit"), materialId: optional(row, "material", invoiceIds.material), redKind: row.values.red_kind === null || row.values.red_kind === "" || row.values.red_kind === undefined ? null : choice(row, "red_kind", ["physicalReturn", "priceDiscount"] as const), quantity: text(row, "quantity"), unitPrice: nullable(row, "unit_price"), taxRate: nullable(row, "tax_rate"), netAmount: text(row, "net_amount"), taxAmount: text(row, "tax_amount"), grossAmount: text(row, "gross_amount")
     })),
-    allocations: rowsOf(data, "invoice_allocations").map(row => {
+    allocations: read("invoice_allocations", row => {
       const kind = choice(row, "owner_kind", ["requestSource", "planItem", "columnBatch", "obligation", "project"]);
       const source = kind === "requestSource" ? requiredRow(data, "invoice_request_sources", text(row, "application_source")) : null;
       const requestLine = source ? requiredRow(data, "invoice_request_lines", text(source, "request_line")) : null;
@@ -172,7 +210,7 @@ export function invoiceFactsFromRows(data: InvoiceRows): InvoiceFacts {
         id: invoiceIds.allocation(row.id), invoiceId: invoiceIds.invoice(text(row, "invoice")), lineId: invoiceIds.actualLine(text(row, "actual_line")), owner, originalBlueAllocationId: optional(row, "original_blue_allocation", invoiceIds.allocation), quantityEffect: text(row, "quantity"), netAmount: text(row, "net_amount"), taxAmount: text(row, "tax_amount"), grossAmount: text(row, "gross_amount"), projectId: optional(row, "project", invoiceIds.project), packageId: optional(row, "package", invoiceIds.package), agreementId: optional(row, "agreement", invoiceIds.agreement), obligationId: optional(row, "obligation", invoiceIds.obligation), applicationSourceId: optional(row, "application_source", invoiceIds.source)
       };
     }),
-    adjustments: rowsOf(data, "invoice_adjustments").map(row => {
+    adjustments: read("invoice_adjustments", row => {
       const type = choice(row, "type", ["closeQuantity", "closeRemaining", "fulfillAmount", "confirmRequest", "closeRequest", "cancelRequest", "correctInvoice"]);
       const common = { id: "evt_" + row.id, evidence: text(row, "evidence"), date: nullable(row, "date") };
       if (type === "correctInvoice")
@@ -187,7 +225,7 @@ export function invoiceFactsFromRows(data: InvoiceRows): InvoiceFacts {
         return { ...common, type, requestSourceId, quantity: text(row, "quantity"), ...amounts };
       return { ...common, type, requestSourceId, allocationId: invoiceIds.allocation(text(row, "actual_allocation")), ...amounts };
     }),
-    documents: [
+    documents: onInvalid ? [] : [
       ...rowsOf(data, "invoice_requests").map(row => ({
         kind: "application" as const, documentId: ids.application("app_" + row.id), lineIds: (requests.get(row.id) ?? []).map(line => invoiceIds.requestLine(line.id))
       })),
@@ -199,7 +237,6 @@ export function invoiceFactsFromRows(data: InvoiceRows): InvoiceFacts {
       }),
     ],
   };
-  validateInvoiceFacts(facts);
   return facts;
 }
 function groups(facts: InvoiceFacts) { return [facts.requests, facts.requestLines, facts.requestSources, facts.invoices, facts.invoiceLines, facts.allocations, facts.adjustments]; }

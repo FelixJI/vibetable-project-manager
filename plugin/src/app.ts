@@ -27,7 +27,22 @@ let managerReady = false;
 let disposed = false;
 
 let managerDirty = false;
-let lookupReturn: { view: "overview" | "dashboard"; destination: "delivery" | "invoicing"; match: DocumentMatch } | undefined;
+interface LookupReturn {
+  view: "overview" | "dashboard";
+  destination: "delivery" | "invoicing";
+  match: DocumentMatch;
+  quantityOrigin?: string;
+}
+let lookupReturn: LookupReturn | undefined;
+function quantityFocus(origin: string): HTMLElement {
+  const section = get<HTMLDetailsElement>("ov-quantity");
+  if (!section.open) return section.querySelector("summary")!;
+  const action = Array.from(section.querySelectorAll<HTMLButtonElement>("button[data-quantity-origin]"))
+    .find(button => button.dataset.quantityOrigin === origin && !button.closest("[hidden]"));
+  if (action) return action;
+  const search = get<HTMLInputElement>("ov-quantity-search");
+  return search.disabled ? get("ov-quantity-state") : search;
+}
 let diagnostics: Array<{ name: string; ok: boolean; detail: string }> = [];
 // 连接诊断按需：启动时的 data.describe 只供设置页“连接诊断”列表消费；总览落地与前台就绪声明都不需要数据目录
 // （扩展字段等其它 data.describe 调用本来就由各自按钮按需发出）。首次打开设置页时读一次，总览因此不必等待全目录；旧宿主手动启动同样按需。
@@ -75,7 +90,7 @@ lookupBack.textContent = "返回查单结果";
 lookupBack.onclick = () => {
   const previous = lookupReturn;
   if (!previous || section !== previous.destination) return;
-  switchSection(previous.view, lookupBack, undefined, previous.match);
+  switchSection(previous.view, lookupBack, undefined, previous);
 };
 function updateShortcut(): void {
   const authority = manager?.authority;
@@ -128,7 +143,7 @@ function showSection(next: Section, origin: HTMLElement | null): void {
   origin?.focus();
 }
 
-function switchSection(next: Section, origin: HTMLElement | null, entry?: OverviewEntry, returningToLookup?: DocumentMatch): void {
+function switchSection(next: Section, origin: HTMLElement | null, entry?: OverviewEntry, returningToLookup?: LookupReturn): void {
   const current = manager;
   if (busy || managerBusy || leaving || leaveAction || next === section || !current) return;
   const match = entry?.document;
@@ -138,10 +153,11 @@ function switchSection(next: Section, origin: HTMLElement | null, entry?: Overvi
     const lookup = async (focusAfter?: FocusAfterConfirm) => {
       const heading = await current.openLookupDocument(match, origin);
       if (disposed || section !== view) return true;
-      let focus = get("ov-document-search");
+      const quantityOrigin = origin?.dataset.quantityOrigin;
+      let focus = quantityOrigin ? quantityFocus(quantityOrigin) : get("ov-document-search");
       if (heading) {
         if (confirmDraft) current.discardOverviewDraft();
-        lookupReturn = { view, destination: next, match };
+        lookupReturn = { view, destination: next, match, quantityOrigin };
         get(next).querySelector(".section-heading")!.append(lookupBack);
         showSection(next, null);
         focus = heading;
@@ -165,9 +181,11 @@ function switchSection(next: Section, origin: HTMLElement | null, entry?: Overvi
       if (!returningToLookup) return;
       return opened.then(() => {
         if (section !== next || disposed) return true;
-        const target = Array.from(get("ov-document-results").querySelectorAll<HTMLButtonElement>("button"))
-          .find(button => button.dataset.documentEntity === returningToLookup.entity && button.dataset.documentId === returningToLookup.id)
-          ?? get("ov-document-search");
+        const { quantityOrigin, match } = returningToLookup;
+        const target = quantityOrigin ? quantityFocus(quantityOrigin)
+          : Array.from(get("ov-document-results").querySelectorAll<HTMLButtonElement>("button"))
+            .find(button => button.dataset.documentEntity === match.entity && button.dataset.documentId === match.id)
+            ?? get("ov-document-search");
         if (focusAfter) focusAfter(target); else target.focus();
         return true;
       });

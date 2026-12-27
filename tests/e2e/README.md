@@ -314,6 +314,8 @@ powershell.exe -NoProfile -File tests/e2e/overview-perf.ps1 -ReportsSeed $seed -
 
 开票合并回归在正式 overview 的 reports-hot 中使用 QA7-AGR 和 QA7-A。首行按映射带入 QA7-MAPPED，次行清空后手填同码，改选首行编辑再合并 2 件和 3 件。清空合同、选择原合同，分别核对合计 5 件、表内及编辑中的客户码、人工复核提示。放弃本次编辑，复核申请表原记录不变、无待提交请求，再继续原有开票流程。运行证据见 `invoice-merged-code.json` 和 `invoice-merged-code.png`。
 
+总览热开和冷重开会按原交付单、实票、来源及分配的 ID 核对数量。QA7-A 在 12 月 30 日只有指令，累计实际为 0。31 日交付 3 件、实票 1 件、申请剩余 0 件。将统计期间移到一月，两边仍相差 2 件。用键盘从差异明细分别打开原单，返回原筛选与焦点。增加 QA8-PKG2 后同项目两种物料各自计数，检查窄屏核对和业务版本未变。证据保存在该次运行的 `comparison-{hot,after,cold,narrow}.json` 和对应截图。
+
 ~~~powershell
 $run = ".ai-flow/runtime/e2e/$runId"
 powershell.exe -NoProfile -File tests/e2e/overview-perf.ps1 -ReportsSeed "$run/reports-seed.json" -Snapshot "$run/local-data" -Variant candidate -Driver readback

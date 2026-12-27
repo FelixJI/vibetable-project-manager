@@ -5,6 +5,7 @@ import { awaitPreparedRequestId, logicalRows, physicalFields } from "./delivery-
 
 import { verifyOverviewGac } from "./overview-gac.mjs";
 import { verifyProjectPackages } from "./project-packages.mjs";
+import { verifyNarrowComparison, verifyQuantityComparison } from "./overview-quantities.mjs";
 
 export async function runOverviewFlow({ page, frame, owner, workspace, bindings, hostRead, observeTable, saveRecord, check, confirmTransaction, observed, capture, extension, openForProject }) {
   page.setDefaultTimeout(120000);
@@ -112,6 +113,14 @@ export async function runOverviewFlow({ page, frame, owner, workspace, bindings,
     }
     assert.equal(await at("transaction-identity").textContent(), "");
     assert.deepEqual(await links(), before);
+  });
+  async function compare(stage, other) {
+    const result = await verifyQuantityComparison({ page, frame, owner, report, bindings, capture, ready, other, stage });
+    await fs.writeFile(path.join(owner.runRoot, "comparison-" + stage + ".json"), JSON.stringify(result), {flag:"wx"});
+  }
+  await check("从同一包件跨月回看净交付与实票，分别打开原单并返回原范围", async () => {
+    const other = hot ? undefined : JSON.parse(await fs.readFile(path.join(owner.runRoot, "overview-gac.json"), "utf8")).evidence.ac2Seed;
+    await compare(hot ? "hot" : "cold", other);
   });
   await check("AC3 定位可办理业务入口：按单号跨业务查找，核对原单并带着原统计范围返回", async () => {
     const search = at("ov-document-search");
@@ -265,6 +274,9 @@ export async function runOverviewFlow({ page, frame, owner, workspace, bindings,
     await nav("overview").click();
     await at("ov-project").selectOption(report.ids.project);
     await at("ov-package").selectOption(report.ids.pkg);
+    await check("增加另一包件后，核对同种和不同物料的差别不相抵", async () => {
+      await compare("after", gac.evidence.ac2Seed);
+    });
     const before = await facts();
     await check("真实 WebView2 的 200% 缩放与键盘表单首错", async () => {
       await at("ov-ms-package").selectOption(report.ids.pkg);
@@ -288,6 +300,8 @@ export async function runOverviewFlow({ page, frame, owner, workspace, bindings,
         await at("ov-document-search").fill("QA7-");
         assert.equal(await at("ov-document-results").locator("button[data-document-entity][data-document-id]").count(), 4);
         await page.screenshot({path:path.join(owner.runRoot,"lookup-narrow.png")});
+        const comparison = await verifyNarrowComparison({ page, frame, owner, report });
+        await fs.writeFile(path.join(owner.runRoot, "comparison-narrow.json"), JSON.stringify(comparison), {flag:"wx"});
         const layout = await frame.locator("html").evaluate(root => ({
           width: root.clientWidth, content: root.scrollWidth,
           tables: [...root.querySelectorAll("[data-ov-root] table")].filter(table => table.getBoundingClientRect().width > 0)

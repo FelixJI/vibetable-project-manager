@@ -6,6 +6,7 @@ import type { Act, ConfirmDiscard, Prepare } from "./panel-actions.ts";
 import { ExtensionSchemaChanged, readExtensionValues } from "./extension-reader.ts";
 import { setOptions, type Choice } from "./select-options.ts";
 import { pageRows } from "./page-rows.ts";
+import { QUANTITY_TEMPLATE, startQuantityPanel } from "./overview-quantity-panel.ts";
 import { indexPackageMaterials } from "./package-materials.ts";
 import { documentLookup, type DocumentMatch } from "./document-lookup.ts";
 import type { Authority, AuthorityRow } from "./authority.ts";
@@ -62,6 +63,7 @@ export interface OverviewPanel {
   unmount(): void;
   hasDraft(): boolean;
   canLocateDocument(match: DocumentMatch, origin: HTMLElement | null): boolean;
+  verifyQuantitySources(origin: HTMLElement | null, current: OverviewWorkspaceSnapshot["rows"]): void;
   documentBlocked(message: string): void;
   documentFailed(error: unknown): void;
 }
@@ -191,6 +193,7 @@ const TEMPLATE = `
     <table class="report-table"><caption class="sr-only">待发逐笔余量</caption><thead><tr><th scope="col">归属</th><th scope="col">排期日</th><th scope="col">项目 / 包件</th><th scope="col">物料</th><th scope="col">单位</th><th scope="col">列批</th><th scope="col">类型</th><th scope="col">依据</th><th scope="col">余量</th><th scope="col">操作</th></tr></thead><tbody id="ov-remainder-rows"></tbody></table>
   </div>
 </section>
+${QUANTITY_TEMPLATE}
 <section aria-labelledby="ov-sections-heading">
   <h3 id="ov-sections-heading" tabindex="-1" class="section-heading">明细与趋势</h3>
   <p id="ov-sections-state" class="muted" role="status">尚未读取</p>
@@ -385,7 +388,17 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
   // 刷新失败时仍展示上次计算结果及其版本，但不再允许对过期范围下钻。
   const canInspect = () => loaded && !stale && !refreshFailed && projectionIsCurrent();
 
+  const quantityPanel = startQuantityPanel(node<HTMLDetailsElement>("ov-quantity"));
+  type QuantityRead = Pick<OverviewWorkspaceSnapshot, "rows" | "revisions">;
+  // 宿主完整核验成功，但旧统计严格拒绝缺日期等输入。仅核对区可看本次原行，绝不混用旧版本。
+  let rejectedRead: (QuantityRead & { model: Authority["model"] }) | undefined;
   const documentOf = new WeakMap<HTMLElement, DocumentMatch>();
+  const quantityEvidence = new WeakMap<HTMLElement, readonly ReportSource[]>();
+  function verifyQuantitySources(origin: HTMLElement | null, current: OverviewWorkspaceSnapshot["rows"]): void {
+    const expected = origin && quantityEvidence.get(origin);
+    if (expected?.some(ref => !ref.digest || current[ref.entity]?.find(record => record.id === ref.id)?.digest !== ref.digest))
+      throw new Error("数量归属依据已变化或无法核验，本次未打开。");
+  }
   let documentFailure = "", documentPageIndex = 0, returningToLookup = false;
   let documentIndex: { rows: typeof rows; lookup: ReturnType<typeof documentLookup> } | undefined;
   let renderedLookup: { rows: typeof rows | null; query: string; problem: string } | undefined;
@@ -399,7 +412,9 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
   }
   function canLocateDocument(match: DocumentMatch, origin: HTMLElement | null): boolean {
     return !!origin && documentOf.get(origin) === match && origin.isConnected && root.contains(origin)
-      && !origin.closest("[hidden]") && !documentProblem();
+      && !origin.closest("[hidden]") && (origin.dataset.quantityOrigin
+        ? node<HTMLDetailsElement>("ov-quantity").open && !quantityProblem()
+        : !documentProblem());
   }
   function documentFailed(error: unknown): void {
     const detail = message(error);
@@ -412,7 +427,39 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
     documentFailure = detail + " 请刷新数据后重新核对。";
     renderDocumentLookup();
   }
+  function quantityProblem(): string {
+    if (documentFailure || returningToLookup || authority.pending || authority.pendingUnknown) return documentProblem();
+    if (authority.model?.status !== "completed") return "请先完成模型配置。";
+    if (rejectedRead && rejectedRead.model === authority.model) return "";
+    return documentProblem() || (!canInspect() ? "请修正筛选，重新核对数量。" : "");
+  }
+  function renderQuantity(): void {
+    const problem = quantityProblem();
+    if (problem) { quantityPanel(undefined, problem, busy, returningToLookup); return; }
+    const read = rejectedRead ?? { rows, revisions };
+    let asOf: string;
+    try { asOf = calendarDate(value("ov-as-of")); }
+    catch { quantityPanel(undefined, "请填写有效截至日。", busy); return; }
+    quantityPanel({
+      rows: read.rows, selection: { asOf, projectId: value("ov-project"), agreementId: value("ov-agreement"),
+        packageId: value("ov-package"), materialId: value("ov-material") },
+      notice: rejectedRead ? "其他统计未通过校验。此处单独核对本次读取的原始行。 " : "",
+      trace: line => showTrace(line.kind + " · " + line.number + " · " + line.lineId, line.sources, read),
+      open: (line, action) => {
+        const lookup = documentIndex?.rows === read.rows ? documentIndex.lookup : documentLookup(read.rows);
+        documentIndex = { rows: read.rows, lookup };
+        const match = lookup.search(line.number).find(item => item.id === line.documentId && item.entity === action.dataset.documentEntity);
+        if (!match || !locateCallback) { status("当前无法定位原单，请查看来源行。", true); return; }
+        documentOf.set(action, match);
+        quantityEvidence.set(action, line.sources);
+        if (!canLocateDocument(match, action)) return;
+        locateCallback({ section: line.side === "delivery" ? "delivery" : "invoicing", reason: "核对数量原单",
+          entity: match.entity, recordId: match.id, projectId: null, packageId: null, document: match }, action);
+      },
+    }, "", busy);
+  }
   function renderDocumentLookup(): void {
+    renderQuantity();
     const query = value("ov-document-search").trim();
     const problem = documentProblem(), available = problem || !query ? null : rows;
     const list = node("ov-document-results"), pages = node("ov-document-pages");
@@ -471,6 +518,7 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
   }
   async function reloadDocumentLookup(): Promise<void> {
     returningToLookup = true;
+    clearTrace();
     renderDocumentLookup();
     try { await load(); }
     finally { returningToLookup = false; renderDocumentLookup(); }
@@ -509,12 +557,11 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
       for (const key of nodes.keys()) if (!seen.has(key)) nodes.delete(key);
     }
   }
-  const revisionText = (entity: string) => { const revision = revisions[entity]; return revision ? `${revision.schemaRevision} / ${revision.dataRevision}` : "未读取"; };
   const cellText = (cell: ReportCell | undefined) => cell == null ? "—" : typeof cell === "string" ? cell : cell.number;
 
   // ── 筛选级联（项目 → 合同 → 包件 → 物料）：有效业务范围只由明确选择决定；搜索只筛下拉候选 ────────
   let materialCache: { sources: readonly (readonly AuthorityRow[] | undefined)[]; links: ReturnType<typeof indexPackageMaterials> } | undefined;
-  function packageMaterials() {
+  function packageMaterials(rows: QuantityRead["rows"]) {
     const sources = [rows.projects, rows.packages, rows.materials, rows.package_materials, rows.obligations];
     const cached = materialCache;
     if (cached && sources.every((source, index) => source === cached.sources[index])) return cached.links;
@@ -525,14 +572,15 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
   /** 有效业务范围：只按已选项目 / 合同 / 包件逐级级联，不含搜索（指标、提醒 / 案件、条款、里程碑包件都以它为准）。
    *  子级已选值不在父级范围内时按未选处理：改父项 / 来源刷新后的同一次重绘就得到一致候选，再由 setOptions 清空该下拉。 */
   let scopeCache: { rows: typeof rows; project: string; agreement: string; pkg: string; current: ReturnType<typeof makeScope> } | undefined;
-  function scope() {
+  function scope(data = rows) {
     const project = value("ov-project"), agreement = value("ov-agreement"), pkg = value("ov-package");
-    if (scopeCache?.rows === rows && scopeCache.project === project && scopeCache.agreement === agreement && scopeCache.pkg === pkg) return scopeCache.current;
-    const current = makeScope({ project, agreement, pkg });
-    scopeCache = { rows, project, agreement, pkg, current };
+    if (scopeCache?.rows === data && scopeCache.project === project && scopeCache.agreement === agreement && scopeCache.pkg === pkg) return scopeCache.current;
+    const current = makeScope({ project, agreement, pkg }, data);
+    scopeCache = { rows: data, project, agreement, pkg, current };
     return current;
   }
-  function makeScope(picked: { project: string; agreement: string; pkg: string }) {
+  function makeScope(picked: { project: string; agreement: string; pkg: string }, data: typeof rows) {
+    const records = (name: string) => data[name] ?? [];
     const bound = records("package_agreement_bindings").filter(row => row.values.state === "bound");
     // 合同和包件的索引按当前父级选择生成。
     const project = records("projects").some(row => row.id === picked.project) ? picked.project : "";
@@ -546,15 +594,16 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
     const packageIds = new Set<unknown>(packages.map(row => row.id));
     const pkg = packages.some(row => row.id === picked.pkg) ? picked.pkg : "";
     // 包件下拉保留可切换的包件，物料则只取当前已选包件或父级范围中的有效关系。
-    const materialLinks = packageMaterials(), materialIds = new Set<string>();
+    const materialLinks = packageMaterials(data), materialIds = new Set<string>();
     for (const id of pkg ? [pkg] : packages.map(row => row.id)) {
       for (const material of materialLinks.get(id)?.keys() ?? []) materialIds.add(material);
     }
     const materials = records("materials").filter(row => materialIds.has(row.id));
-    return { project, agreement, pkg, agreements, packages, materials, packageIds, boundPackages, boundAgreements, materialLinks };
+    return { project, agreement, pkg, agreements, packages, materials, packageIds, boundPackages, boundAgreements, materialLinks, records };
   }
   /** 下拉候选：在有效范围内按搜索命中收窄，并沿归属级联（项目名命中 → 其包件及物料；物料命中 → 其包件 → 其合同）。 */
   function candidates(current: ReturnType<typeof scope>) {
+    const { records } = current;
     const needle = value("ov-search").trim().toLocaleLowerCase();
     if (!needle) return { projects: records("projects"), agreements: current.agreements, packages: current.packages, materials: current.materials };
     const hit = (row: AuthorityRow, fields: string[]) => fields.some(name => (text(row.values[name]) ?? "").toLocaleLowerCase().includes(needle));
@@ -591,13 +640,15 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
   }
   /** 搜索保留范围内的已选项。刷新来源时也保留有草稿的原选包件，供用户核对。 */
   function renderChoices(hierarchyChanged = false): void {
-    const current = scope(), shown = candidates(current);
+    // 聚合拒算时，仅数量核对与这些筛选候选使用本次完整读取。其他统计保持失效，编辑器仍禁用。
+    const read = rejectedRead?.model === authority.model && authority.model?.status === "completed" ? rejectedRead : undefined;
+    const current = scope(read?.rows), shown = candidates(current);
     const choices = (id: string, within: readonly AuthorityRow[], rows: readonly AuthorityRow[], ...fields: string[]): readonly Choice[] => {
       const chosen = value(id);
       const kept = chosen && !rows.some(row => row.id === chosen) ? within.find(row => row.id === chosen) ?? null : null;
       return [...rows, ...(kept ? [kept] : [])].map((row): Choice => [row.id, describe(row, ...fields)]);
     };
-    const projects = choices("ov-project", records("projects"), shown.projects, "code", "name");
+    const projects = choices("ov-project", current.records("projects"), shown.projects, "code", "name");
     const agreements = choices("ov-agreement", current.agreements, shown.agreements, "code", "name");
     const packages = choices("ov-package", current.packages, shown.packages, "code", "name");
     const materials = choices("ov-material", current.materials, shown.materials, "code", "name", "spec", "unit");
@@ -606,13 +657,13 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
     setOptions(select("ov-package"), packages, "全部");
     setOptions(select("ov-material"), materials, "全部");
     const milestone = select("ov-ms-package"), prior = milestone.value;
-    const milestoneChoices = choices("ov-ms-package", current.packages, shown.packages, "code", "name");
+    const milestoneChoices = read ? [] : choices("ov-ms-package", current.packages, shown.packages, "code", "name");
     // 只选过包件时，显式切换上级会清除不匹配的候选。录入过里程碑后保留原目标，避免把内容转给其他包件。
     const editing = value("ov-ms-kind") || value("ov-ms-date") || value("ov-ms-evidence") || value("ov-ms-action") === "clear";
     const keepDraft = drafts.has("milestone") && (!hierarchyChanged || editing) && prior && !milestoneChoices.some(([id]) => id === prior);
     setOptions(milestone, keepDraft ? [...milestoneChoices, [prior, "原选包件（不在当前范围）"]] : milestoneChoices, "请选择包件");
-    node("ov-scope-state").textContent = !loaded ? "尚未读取"
-      : `${value("ov-search").trim() ? "搜索后候选" : "范围内"} ${projects.length} 个项目、${agreements.length} 个合同、${packages.length} 个包件、${materials.length} 种物料（下拉候选，含保留的已选项）${value("ov-search").trim() ? "。搜索只收窄下拉选项，选中后才改变统计范围。" : ""}`;
+    node("ov-scope-state").textContent = !loaded && !read ? "尚未读取"
+      : `${read ? "仅数量核对 · " : ""}${value("ov-search").trim() ? "搜索后候选" : "范围内"} ${projects.length} 个项目、${agreements.length} 个合同、${packages.length} 个包件、${materials.length} 种物料（下拉候选，含保留的已选项）${value("ov-search").trim() ? "。搜索只收窄下拉选项，选中后才改变统计范围。" : ""}`;
   }
   function buildSelection(): ReportSelection {
     const current = scope();
@@ -652,6 +703,7 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
     clearRemainder();
     if (!loaded || refreshFailed) {
       if (!value("ov-budget")) budgetOptions();
+      renderQuantity();
       return;
     }
     for (const id of ["ov-period-start", "ov-period-end", "ov-as-of", "ov-budget"]) input(id).removeAttribute("aria-invalid");
@@ -679,6 +731,7 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
   }
   function clearSnapshot(): void {
     ++readSequence;
+    rejectedRead = undefined;
     materialCache = undefined; scopeCache = undefined;
     rows = {}; revisions = {}; projections = {}; vectors = {}; dataset = null; board = null; computed = null; snapshotValue = null; cachedModel = null;
     prepared = undefined;
@@ -732,6 +785,7 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
   /** 显式刷新：读取全部已绑定来源并核对版本；成功后 revisions / dataVersion 一起更新。 */
   async function load(): Promise<void> {
     const read = ++readSequence;
+    rejectedRead = undefined;
     appliedStatus("正在刷新总览…", "loading");
     const model = authority.model;
     if (model?.status !== "completed") {
@@ -779,6 +833,8 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
       loaded = true; refreshFailed = false;
       renderChoices(); compute();
       if (stale && computeError) {
+        documentFailure = "";
+        rejectedRead = { rows, revisions, model };
         rows = previous.rows; revisions = previous.revisions; projections = previous.projections; vectors = previous.vectors;
         readAt = previous.readAt; dataVersion = previous.dataVersion; loaded = previous.loaded;
         refreshFailed = true; renderChoices(); renderAll(); availability();
@@ -795,6 +851,7 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
       if (read !== readSequence) return;
       if (snapshotAccessLost(error)) clearSnapshot();
       else if (loaded) { stale = true; refreshFailed = true; computeError = message(error); clearTrace(); clearRemainder(); renderAll(); }
+      else if (refreshFailed) { clearTrace(); renderChoices(); } // 首次拒算后重读中断，已无可供核对的快照。
       availability(); loadFailure(message(error) + " " + readNextStep(error));
     }
   }
@@ -840,18 +897,18 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
     if (pages.childElementCount) { pages.replaceChildren(); pages.hidden = true; }
     traceNodes.clear();
   }
-  function showTrace(title: string, sources: readonly ReportSource[]): void {
-    if (!canInspect()) return;
+  function showTrace(title: string, sources: readonly ReportSource[], quantityRead?: QuantityRead): void {
+    if (quantityRead ? quantityProblem() : !canInspect()) return;
     node("ov-trace-title").textContent = title;
     node("ov-trace-note").textContent = sources.length ? "" : "暂无来源记录，无法确定数值。";
     const recordsByEntity = new Map<string, Map<string, AuthorityRow>>();
     pageRows(node("ov-trace-pages"), "来源追踪", sources, visible => reconcile(node("ov-trace-rows"), "tr", visible, traceNodes, source => JSON.stringify([source.entity, source.id, source.digest]),
       element => { for (let index = 0; index < 5; index += 1) element.append(el("td")); },
       (element, source) => {
-        const revision = revisions[source.entity] ?? null;
+        const revision = (quantityRead?.revisions ?? revisions)[source.entity] ?? null;
         let index = recordsByEntity.get(source.entity);
         if (!index) {
-          index = new Map(records(source.entity).map(row => [row.id, row]));
+          index = new Map(((quantityRead?.rows ?? rows)[source.entity] ?? []).map(row => [row.id, row]));
           recordsByEntity.set(source.entity, index);
         }
         const row = index.get(source.id);
@@ -860,7 +917,7 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
         const cells = element.children;
         cells[0]!.textContent = entityLabel(source.entity); cells[1]!.textContent = source.id;
         cells[2]!.textContent = row ? describe(row, "code", "name", "document_no", "request_no", "invoice_no", "number") : "（行不在当前快照）";
-        cells[3]!.textContent = source.digest; cells[4]!.textContent = revisionText(source.entity);
+        cells[3]!.textContent = source.digest; cells[4]!.textContent = revision ? `${revision.schemaRevision} / ${revision.dataRevision}` : "未读取";
       }), () => { node("ov-trace-rows").closest(".table-scroll")!.scrollTop = 0; });
     node("ov-trace").hidden = false;
     node("ov-trace-rows").closest(".table-scroll")!.scrollTop = 0;
@@ -1998,6 +2055,9 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
   // ── 可用性 / 生命周期 ───────────────────────────────────────────────────────────────────────
   function availability(nextBusy = busy): void {
     busy = nextBusy;
+    if (rejectedRead && (rejectedRead.model !== authority.model || authority.model?.status !== "completed")) {
+      clearSnapshot(); return;
+    }
     renderDocumentLookup();
     if (extensionModel !== authority.model) resetExtensionPicker();
     const completed = authority.model?.status === "completed", blocked = busy || authority.pending !== null;
@@ -2191,5 +2251,5 @@ export function startOverview(host: HTMLElement, authority: Authority, act: Act,
   });
   renderChoices(); availability();
   return { root, mount, open, load, reloadDocumentLookup, snapshot, availability, discard, unmount, hasDraft: () => drafts.size > 0,
-    canLocateDocument, documentBlocked: text => status(text, true), documentFailed };
+    canLocateDocument, verifyQuantitySources, documentBlocked: text => status(text, true), documentFailed };
 }

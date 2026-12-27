@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { build } from "esbuild";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { managerHost, managerTransport } from "./helpers/manager-host.mjs";
-import { base as lookupBase, document as lookupDocument, line as lookupLine, row as lookupRow } from "./helpers/overview-fixture.mjs";
+import { base as lookupBase, quantityFixture, document as lookupDocument, line as lookupLine, row as lookupRow } from "./helpers/overview-fixture.mjs";
 import { transaction } from "../plugin/src/delivery-writes.ts";
 import { catalogPlan } from "../plugin/src/catalog.ts";
 import { freezeEdition } from "../plugin/src/reports/editions.ts";
@@ -4299,6 +4299,94 @@ async function lookupShell(t, { fillers, saved, submit, intercept } = {}) {
   await flush(8);
   return { shell, host };
 }
+
+test("同号原单从数量核对打开后返回原行，变化后撤下旧入口", async t => {
+  const { shell, host } = await lookupShell(t);
+  for (const [key, rows] of Object.entries(quantityFixture())) host.rows.set(key, rows);
+  shell.click(shell.$("ov-refresh"));
+  await flush(8);
+  shell.type(shell.$("ov-document-search"), "DLV-1");
+  shell.click(shell.doc.querySelector("#ov-quantity > summary"));
+  await flush(2);
+  shell.type(shell.$("ov-quantity-search"), "DLV-1");
+  const group = () => shell.doc.querySelector('#ov-quantity-rows tr[data-package="pkg1"]');
+  shell.click(group().querySelector("button"));
+  const detail = id => shell.doc.querySelector('#ov-quantity-lines button[data-document-id="' + id + '"]');
+  for (const [id, target] of [["dlv1", "delivery"], ["bill", "invoicing"]]) {
+    const button = detail(id);
+    assert.ok(lookupResult(shell, button.dataset.documentEntity, id));
+    shell.click(button);
+    await flush(8);
+    assert.equal(shell.panel(target).hidden, false);
+    shell.click(shell.$("document-lookup-return"));
+    await flush(8);
+    assert.equal(shell.doc.activeElement, detail(id));
+    assert.equal(shell.$("ov-document-search").value, "DLV-1");
+    assert.equal(shell.$("ov-quantity-search").value, "DLV-1");
+  }
+  shell.click(detail("bill"));
+  await flush(8);
+  host.rows.get("actual_invoices")[0].values.date = "2099-01-01";
+  host.bump("actual_invoices");
+  shell.click(shell.$("document-lookup-return"));
+  await flush(8);
+  assert.equal(detail("bill"), null);
+  assert.equal(shell.doc.activeElement, shell.$("ov-quantity-search"));
+  assert.equal(group().querySelector('[data-quantity="difference"]').textContent, "3");
+  assert.equal(host.calls.filter(call => call.method === "transaction.preview").length, 0);
+});
+
+test("取消离开或原单版本变化时保留跟进输入，返回核验遇撤权时不复活旧来源", async t => {
+  let pending;
+  const { shell, host } = await lookupShell(t, { intercept(message) {
+    if (message.method === "data.versions" && message.params.sources.some(source => source.collection === "tbl_actual_invoices")) return pending;
+  } });
+  for (const [key, rows] of Object.entries(quantityFixture())) host.rows.set(key, rows);
+  shell.click(shell.navButton("overview"));
+  await flush(8);
+  shell.click(shell.$("ov-case-new"));
+  const draft = shell.$("ov-edit-title");
+  shell.type(draft, "未保存的跟进");
+  shell.click(shell.doc.querySelector("#ov-quantity > summary"));
+  await flush(2);
+  const expand = () => shell.click(shell.doc.querySelector("#ov-quantity-rows button"));
+  const open = () => shell.doc.querySelector('#ov-quantity-lines button[data-document-id="bill"]');
+  expand();
+  shell.click(open());
+  shell.click(shell.$("leave-cancel"));
+  assert.equal(draft.value, "未保存的跟进");
+  assert.equal(shell.doc.activeElement, open());
+  host.rows.get("invoice_requests")[0].values.request_no = "CHANGED-REQUEST";
+  host.bump("invoice_requests");
+  shell.click(open());
+  shell.click(shell.$("leave-confirm"));
+  await flush(8);
+  assert.equal(shell.panel("overview").hidden, false);
+  assert.equal(draft.value, "未保存的跟进");
+  assert.match(shell.$("ov-quantity-state").textContent, /数量归属依据已变化/);
+  assert.equal(shell.doc.activeElement, shell.$("ov-quantity-state"));
+  shell.click(shell.$("ov-refresh"));
+  await flush(8);
+  expand();
+  shell.click(open());
+  shell.click(shell.$("leave-confirm"));
+  await flush(8);
+  assert.equal(shell.panel("invoicing").hidden, false);
+  let denied;
+  pending = new Promise(resolve => { denied = resolve; });
+  shell.click(shell.$("document-lookup-return"));
+  await flush(4);
+  assert.equal(shell.$("ov-quantity-rows").childElementCount, 0);
+  assert.equal(shell.$("ov-quantity-lines").childElementCount, 0);
+  denied({ error: { code: "plugin_read_denied", message: "返回时撤权" } });
+  await flush(8);
+  assert.equal(shell.doc.activeElement, shell.$("ov-quantity-state"));
+  assert.equal(open(), null);
+  assert.equal(shell.$("ov-quantity-rows").childElementCount, 0);
+  assert.equal(shell.$("ov-trace-rows").childElementCount, 0);
+  assert.equal(host.calls.some(call => call.method === "transaction.preview"), false);
+  assert.deepEqual(shell.pageErrors, []);
+});
 
 test("查单跨统计范围、四种业务、同号和同 ID，结果和业务列表均可跨页并安全回到原入口", async t => {
   const { shell, host } = await lookupShell(t, { fillers: 205 });

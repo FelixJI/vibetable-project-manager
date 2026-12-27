@@ -18,6 +18,7 @@ import {
   buildDeliveryLine,
   captureProjectSnapshot,
   closeInstructionDocument,
+  deliveryInstructionIssues,
   emptyDeliveryFacts,
   issueInstructionDocument,
   openInstructionSources,
@@ -88,14 +89,42 @@ export const canonicalDeliveryIds = {
 export function deliveryFactsFromRows(rows: DeliveryRows): DeliveryFacts {
   if (!rows.delivery_documents || !rows.delivery_lines || !rows.delivery_sources)
     throw new Error("交付实体尚未纳入本工作区模型绑定，无法读取交付单据");
-  const documents: DeliveryDocument[] = rows.delivery_documents.map((row) => ({
+  const facts = decodeDeliveryRows(rows);
+  validateDeliveryFacts(facts, referenceIndex(rows));
+  return facts;
+}
+
+/** 数量核对单独记录缺项，不暴露可绕过严格校验的事实对象。 */
+export function deliveryQuantityIssues(rows: DeliveryRows, dangling: ReadonlySet<string>) {
+  const failed = new Set<AuthorityRow>();
+  const facts = decodeDeliveryRows(rows, row => failed.add(row));
+  const cut = new Set(facts.sources.filter(source => dangling.has(canonicalDeliveryIds.source(source.id))).map(source => source.id));
+  const issues = new Map<string, string>();
+  for (const [id, reason] of deliveryInstructionIssues(facts, referenceIndex(rows), cut))
+    issues.set(canonicalDeliveryIds.source(id), "指令来源待核对，" + reason);
+  for (const row of rows.delivery_sources) if (failed.has(row))
+    issues.set(row.id, "交付来源信息缺失或无效");
+  return issues;
+}
+
+function decodeDeliveryRows(rows: DeliveryRows, onInvalid?: (row: AuthorityRow) => void): DeliveryFacts {
+  function read<T>(items: readonly AuthorityRow[], decode: (row: AuthorityRow) => T) {
+    if (!onInvalid) return items.map(decode);
+    const values: T[] = [];
+    for (const row of items) {
+      try { values.push(decode(row)); }
+      catch { onInvalid(row); }
+    }
+    return values;
+  }
+  const documents: DeliveryDocument[] = read(rows.delivery_documents, (row) => ({
     id: authorityDeliveryIds.document(row.id), phase: readDeliveryPhase(row.values.phase), documentNo: String(row.values.document_no ?? ""),
     date: String(row.values.date ?? ""), agreementId: valueText(row.values.agreement), note: typeof row.values.note === "string" ? row.values.note : null,
     closedDate: valueText(row.values.closed_date), closedReason: valueText(row.values.closed_reason),
     transferredTo: valueText(row.values.transferred_to) === null ? null : authorityDeliveryIds.document(valueText(row.values.transferred_to)!),
   }));
-  const documentByCanonical = new Map(rows.delivery_documents.map((row) => [row.id, authorityDeliveryIds.document(row.id)]));
-  const lines: DeliveryLine[] = rows.delivery_lines.map((row) => ({
+  const documentByCanonical = new Map(documents.map(document => [canonicalDeliveryIds.document(document.id), document.id]));
+  const lines: DeliveryLine[] = read(rows.delivery_lines, (row) => ({
     id: authorityDeliveryIds.line(row.id), documentId: documentByCanonical.get(String(row.values.document)) ?? authorityDeliveryIds.document(String(row.values.document)), order: Number(row.values.order ?? 0),
     packageId: valueText(row.values.package), projectId: valueText(row.values.project), materialId: authorityRefs.material(row.values.material),
     unit: String(row.values.unit ?? ""), purpose: readLinePurpose(row.values.purpose), quantity: String(row.values.quantity ?? ""),
@@ -105,17 +134,15 @@ export function deliveryFactsFromRows(rows: DeliveryRows): DeliveryFacts {
     netAmount: valueText(row.values.net_amount), taxAmount: valueText(row.values.tax_amount), grossAmount: valueText(row.values.gross_amount),
     originalLineId: valueText(row.values.original_line) === null ? null : authorityDeliveryIds.line(valueText(row.values.original_line)!),
   }));
-  const lineByCanonical = new Map(rows.delivery_lines.map((row) => [row.id, authorityDeliveryIds.line(row.id)]));
-  const sources: DeliverySource[] = rows.delivery_sources.map((row) => ({
+  const lineByCanonical = new Map(lines.map(line => [canonicalDeliveryIds.line(line.id), line.id]));
+  const sources: DeliverySource[] = read(rows.delivery_sources, (row) => ({
     id: authorityDeliveryIds.source(row.id), ownerLineId: lineByCanonical.get(String(row.values.owner_line)) ?? authorityDeliveryIds.line(String(row.values.owner_line)), order: Number(row.values.order ?? 0),
     obligationId: String(row.values.obligation ?? ""), planItemId: valueText(row.values.plan_item),
     columnBatchId: valueText(row.values.column_batch), instructionSourceId: valueText(row.values.instruction_source) === null ? null : authorityDeliveryIds.source(valueText(row.values.instruction_source)!),
     transferredFrom: valueText(row.values.transferred_from) === null ? null : authorityDeliveryIds.source(valueText(row.values.transferred_from)!), quantity: String(row.values.quantity ?? ""),
     netAmount: valueText(row.values.net_amount), taxAmount: valueText(row.values.tax_amount), grossAmount: valueText(row.values.gross_amount),
   }));
-  const facts: DeliveryFacts = { documents, lines, sources };
-  validateDeliveryFacts(facts, referenceIndex(rows));
-  return facts;
+  return { documents, lines, sources };
 }
 
 export function referenceIndex(rows: DeliveryRows) {

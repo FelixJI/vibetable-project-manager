@@ -1,0 +1,24 @@
+{
+  "code": "T06",
+  "title": "月度销售预算",
+  "columns": [
+    { "key": "index", "label": "序号", "type": "number" },
+    { "key": "projectType", "label": "项目类型", "type": "text" },
+    { "key": "customer", "label": "客户", "type": "text" },
+    { "key": "project", "label": "项目", "type": "text" },
+    { "key": "salesAmount", "label": "销售价", "type": "minorAmount" },
+    { "key": "materialCost", "label": "材料成本", "type": "minorAmount" },
+    { "key": "note", "label": "备注", "type": "text" }
+  ],
+  "syntheticRows": [
+    { "index": 1, "projectType": "类型甲", "customer": "客户甲（合成）", "projectCode": "PRJ-SYN-01", "salesAmountMinor": "1000000", "materialCostMinor": "620000", "salesBasis": { "kind": "invoiceForecast", "note": "开票预测口径" }, "costBasis": { "kind": "unitCost", "note": "预算成本单价依据" } },
+    { "index": 2, "projectType": "类型乙", "customer": "客户乙（合成）", "projectCode": "PRJ-SYN-02", "salesAmountMinor": null, "materialCostMinor": null, "salesBasis": null, "costBasis": null }
+  ],
+  "structuralNotes": [
+    "按有依据的明细汇总，不使用外部链接或预填合计",
+    "首次使用须明确销售依据/税口径/币种单位/月份与版本；销售与材料成本各有独立来源",
+    "缺销售/成本依据时为 null（不是 0）；不默认开票预算/回款/会计收入",
+    "同范围互斥：实际只替代同口径同范围预测，不用估价减实际补差"
+  ],
+  "dataSource": "BudgetBasis 事实（销售口径与成本依据分别声明）"
+}

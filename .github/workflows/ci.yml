@@ -1,0 +1,78 @@
+name: ci
+on:
+  push:
+    branches:
+      - "**" # 只匹配分支；tag 推送只走 release.yml，避免同一提交再跑一遍 CI。
+  pull_request:
+  workflow_call: # 供 release.yml 复用同一套真实类型/测试/打包；发布不另写打包脚本。
+    inputs:
+      upload-artifact:
+        description: 是否上传打包产物 artifact（仅 release 调用传 true）
+        type: boolean
+        default: false
+      release-version:
+        description: 手动发版时写入插件包的稳定版本
+        type: string
+        default: ""
+    outputs:
+      release-commit:
+        description: 手动发版时打包使用的版本提交
+        value: ${{ jobs.package.outputs.release-commit }}
+permissions:
+  contents: read # CI 只读；上传 artifact 不需要写权限。
+env:
+  VTPLUGIN_MAX_BYTES: "67108864" # 宿主安装包上限 64 MiB。
+
+jobs:
+  package:
+    runs-on: windows-latest
+    outputs:
+      release-commit: ${{ steps.release-version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.10.0"
+      - name: 固定 npm 版本（12.2.0，与 packageManager 一致）
+        run: npm install --global npm@12.2.0
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.12.22"
+          enable-cache: true
+          python-version: "3.14.8"
+      - name: 获取固定平台检出（只读）
+        run: node scripts/fetch-platform.mjs
+      - name: 安装锁定依赖
+        run: npm ci
+      - name: 类型检查
+        run: npm run typecheck
+      - name: 领域与结构测试
+        run: npm test
+      - name: 同步最小打包工具环境
+        run: uv sync --frozen
+      - name: 生成手动发版的版本提交
+        id: release-version
+        if: inputs.release-version != ''
+        env:
+          RELEASE_VERSION: ${{ inputs.release-version }}
+        run: |
+          $commit = node scripts/release-version.mjs commit $env:RELEASE_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "commit=$commit" >> $env:GITHUB_OUTPUT
+      - name: 构建与打包校验（真实平台 CLI）
+        run: npm run pack
+      - name: 核对插件包不超过宿主上限 64 MiB
+        run: |
+          $size = (Get-Item dist/project-manager.vtplugin).Length
+          if ($size -gt [long]$env:VTPLUGIN_MAX_BYTES) { Write-Error "project-manager.vtplugin 为 $size 字节，超过宿主上限 $env:VTPLUGIN_MAX_BYTES 字节（64 MiB）"; exit 1 }
+          Write-Host "project-manager.vtplugin $size 字节（上限 $env:VTPLUGIN_MAX_BYTES 字节）"
+      - name: 上传打包产物（唯一文件 dist/project-manager.vtplugin）
+        if: ${{ inputs.upload-artifact == true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-manager.vtplugin
+          path: dist/project-manager.vtplugin
+          if-no-files-found: error
+          retention-days: 14

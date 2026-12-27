@@ -271,6 +271,10 @@ node tests/run-authority-probe.mjs --followup
 
 使用 `node tests/run-authority-probe.mjs --planning '^TestPMVTMaterialBatch(Capacity)?$'`，从插件取得真实计划，在临时 PocketBase 中验证预览后重号整笔拒绝、修正后 30 行一次提交、按原请求恢复回执。容量用例以 4500 条合成历史核对当前规则投影，先检查插件会拦住 600 行，再实际新增 30 行和一个普通项目。只针对本插件声明可见的数据。
 
+### 仪表盘首屏与键盘核对
+
+在 `overview-hot` 和 `overview-cold` 首次从项目总览切入仪表盘，先记录 `dashboard-first-{light,dark}.json` 和同名截图，不预先滚动或折叠。核对有效范围、期间、截至日、可见的交付数值与单位、筛选、查单及待处理提醒入口。`dashboard-selected-{light,dark}` 使用已核对原行的 QA7-P / QA7-PKG / QA7-A，实际交付 3 件。`dashboard-narrow.json` 记录半宽布局，另核实 200% 视觉缩放与键盘焦点。`readback` 在同源合成快照再次记录 `dashboard-first`，核对往返前后读取版本和 40 个来源。
+
 ### 大工作区完整分页（独立新装）
 
 使用 `--overview` 准备正式包后，可只为同一个全新资格工作区的 `fresh`、`fresh-cold` 两次调用设置 `PMVT_LARGE_WORKSPACE=1`。此专用样本会改变物料总数，单独运行，不接续其他阶段。普通运行不设置该变量。热启动在真实界面启用完整分页，逐条录入 18 条合法长规格，使普通物料快照达到字节上限。用键盘切换、重读并核对完整规格，再通过正式预览保存一条普通物料。冷开核对默认模式和超限，在一半宽度的真实 WebView2 布局中用 Tab 和 Enter 重新启用，再核对两条记录的原 ID。查看运行目录的 `large-hot*.png`、`large-cold*.png` 和 `large-saved.json`。

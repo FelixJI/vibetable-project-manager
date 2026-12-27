@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { checkRegistrationDraftExit, awaitPreparedRequestId, logicalRows, physicalFields } from "./delivery-flow.mjs";
 import { modelObserver } from "./model-scenarios.mjs";
+import { checkDashboardView, dashboardViewport, openDashboardLookup } from "./dashboard-view.mjs";
 import { assertCompleteBindings } from "./qualification.mjs";
 
 // 固定四十个来源，独立于被测包返回的版本列表。
@@ -368,6 +369,20 @@ export async function runOverviewPerf({ page, owner, manifest, native, expectati
     assert.equal(await at("transaction-identity").textContent(), "", "待核验事务必须由原资格运行先恢复");
     evidence.workspaceId = seed.workspaceId;
     const initial = await readOverviewUi(frame, seed, owner.variant, deadline);
+    await nav("dashboard").click();
+    await idle();
+    const firstDashboard = await dashboardViewport(page, frame, owner, "dashboard-first");
+    checkDashboardView(firstDashboard);
+    evidence.dashboardViewport = {
+      width:firstDashboard.width, height:firstDashboard.height,
+      visible:firstDashboard.metrics.filter(m => m.label.visible && m.number.visible && m.unit.visible).map(m => m.key),
+    };
+    await nav("overview").click();
+    await idle();
+    const afterDashboard = await readOverviewUi(frame, seed, owner.variant, deadline);
+    assert.deepEqual(afterDashboard.sources, initial.sources);
+    assert.equal(afterDashboard.version, initial.version);
+    assert.equal(await at("transaction-identity").textContent(), "");
     const query = " qa7-request ";
     const search = at("ov-document-search");
     assert.ok(seed.ids.request);
@@ -425,8 +440,9 @@ export async function runOverviewPerf({ page, owner, manifest, native, expectati
     assert.notEqual(finalRead.version, returned.version);
     assert.deepEqual(finalRead.sources, initial.sources);
     assert.equal(await at("ov-budget").inputValue(), seed.ids.firstProfile);
-    assert.match(await budget.innerText(), /修订号\s*1/);
+    assert.match(await at("ov-effective-scope").innerText(), /QA7预算甲/);
     if (await at("ov-filters").isHidden()) await at("ov-toggle").click();
+    assert.match(await budget.innerText(), /修订号\s*1/);
     await at("ov-budget").selectOption("");
     assert.equal(await budget.isHidden(), true);
     assert.equal(await at("transaction-identity").textContent(), "");
@@ -476,6 +492,7 @@ export async function runOverviewPerf({ page, owner, manifest, native, expectati
     // 独立宿主冷开后按单号核对已保存的登记草稿，手填的日期只留在本次编辑。
     assert.ok(seed.ids.deliveryDraft);
     const draftNo = "QA90-DRAFT";
+    await openDashboardLookup(frame);
     await search.fill(draftNo);
     assert.equal(await match.count(), 1);
     assert.equal(await match.getAttribute("data-document-id"), seed.ids.deliveryDraft);

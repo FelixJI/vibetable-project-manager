@@ -4,6 +4,9 @@ import { buildOverview, OVERVIEW_COMPLETION_SECTION, OVERVIEW_COUNT_UNITS, OVERV
 import { computeDeliveryRemainder } from "../plugin/src/reports/delivery-reports-remainder.ts";
 import { requestAtCutoff } from "../plugin/src/reports/budget.ts";
 import { invoiceEffects } from "../plugin/src/domain/invoice.ts";
+import { purposeProjection } from "../plugin/src/domain/delivery.ts";
+import { deliveryFactsFromRows } from "../plugin/src/delivery-writes.ts";
+import { buildQuantityComparison } from "../plugin/src/overview-quantity.ts";
 import { invoiceReadEntities, invoiceIds as id, invoiceFactsFromRows, saveInvoiceRequest, saveActualInvoice, attributeInvoice, requestAction } from "../plugin/src/invoice-writes.ts";
 
 /** 全合成底座（T06 测试同款行形状，补齐已确认计划版本字段）：义务 15 件 = 计划 10 + 5（均 1/31），开放指令 INS-1 10 件 @10.2215。 */
@@ -974,4 +977,1347 @@ test("列批按自己的最新选用记录计算，仅纳入该方案已确认�
     assert.ok(!item.sources.some(source => source.id === "pending"));
     assert.equal(item.sources.some(source => source.id === "override"), item.cells[3] === "二批");
   }
+});
+
+test("跨月仍按截至日核对真实交付与实票，申请剩余沿用原计算", () => {
+  const input = confirmed(base(), "d", "2026-01-10", "3.000", null, null);
+  const request = withRequest(input, { projectId: null, line: { quantity: "1", expectedNetAmount: "1000", expectedGrossAmount: "1000" } });
+  const { data } = issueBlue(request.data, request, "1.000", "1000");
+  const scope = { projectId: "proj1", agreementId: "agr1", packageId: "pkg1" };
+  const next = selection({ ...scope, from: "2026-02-01", to: "2026-02-28", asOf: "2026-02-28" });
+  const overview = buildOverview(data, next, { materialId: "mat1" });
+  assert.equal(metric(overview, "delivery.actual").value, "0");
+  assert.equal(metric(overview, "invoice.net", "CNY").value, "0.00");
+  assert.equal(metric(overview, "invoice.pendingQuantity").value, "0");
+  assert.equal(invoiceEffects(invoiceFactsFromRows(data)).lines[0].attributedQuantityEffect, "1");
+  for (const [asOf, expected] of [
+    ["2026-01-14", ["3", "0", "3", "交付多"]],
+    ["2026-01-15", ["3", "1", "2", "交付多"]],
+    [next.asOf, ["3", "1", "2", "交付多"]],
+  ]) {
+    const rows = buildQuantityComparison(data, { ...next, asOf, materialId: "mat1" });
+    assert.equal(rows.length, 1);
+    const [result] = rows;
+    assert.deepEqual([result.delivery, result.invoice, result.difference, result.direction], expected);
+    assert.equal(result.lines.length, expected[1] === "0" ? 1 : 2);
+    assert.equal(result.lines[0].original, "3.000");
+    if (expected[1] === "1") for (const table of ["invoice_requests", "invoice_request_sources", "invoice_request_lines", "invoice_allocations", "actual_invoices", "actual_invoice_lines"])
+      assert.ok(result.lines[1].sources.some(ref => ref.entity === table && ref.id === data[table][0].id), table);
+  }
+});
+
+test("先票后交，实物退回和红冲各按事实日取负一次，折让不冲数量", () => {
+  const request = withRequest(base());
+  const issued = issueBlue(request.data, request, "2.003", "2003");
+  const data = confirmed(issued.data, "d", "2026-01-16", "2.003", null, null);
+  for (const purpose of ["gift", "afterSales", "repairRecycle"])
+    confirmed(data, purpose.toLowerCase(), "2026-01-16", "4", null, null, null, { purpose });
+  confirmed(data, "returned", "2026-01-17", "0.001", null, null, null, { purpose: "salesReturn", original_line: "l_d_1" });
+  const discounted = issueRed(data, issued.blue, invoiceLine({ redKind: "priceDiscount", quantity: "-8", netAmount: "-1", grossAmount: "-1" }),
+    { date: "2026-01-18", invoiceNo: "DISC" });
+  const credited = issueRed(discounted, issued.blue, invoiceLine({ redKind: "physicalReturn", quantity: "-0.002", netAmount: "-2", grossAmount: "-2" }),
+    { date: "2026-01-19", invoiceNo: "CREDIT" });
+  const expected = [
+    ["0", "2.003", "-2.003", "票量多"], ["2.003", "2.003", "0", "相等"],
+    ["2.002", "2.003", "-0.001", "票量多"], ["2.002", "2.003", "-0.001", "票量多"], ["2.002", "2.001", "0.001", "交付多"],
+  ];
+  for (const [step, amounts] of expected.entries()) {
+    const [entry] = buildQuantityComparison(credited, { asOf: "2026-01-" + (step + 15) });
+    assert.deepEqual([entry.delivery, entry.invoice, entry.difference, entry.direction], amounts);
+  }
+  assert.equal(purposeProjection(deliveryFactsFromRows(credited)).normalNetQuantity, "2.002");
+  const effects = invoiceEffects(invoiceFactsFromRows(credited)).lines;
+  for (const magnitude of [false, true]) {
+    if (magnitude) {
+      credited.actual_invoices[2].values.sign_convention = "magnitude";
+      Object.assign(credited.actual_invoice_lines[2].values, { quantity: "0.002", net_amount: "2", tax_amount: "0", gross_amount: "2" });
+    }
+    const [entry] = buildQuantityComparison(credited, selection());
+    const invoices = entry.lines.filter(part => part.side === "invoice");
+    assert.deepEqual(invoices.map(part => part.effect), effects.map(line => line.quantityEffect));
+    assert.deepEqual(invoices.map(part => part.quantity), ["2.003", "0", "-0.002"]);
+    assert.equal(invoices[1].original, "-8");
+    assert.equal(entry.difference, "0.001");
+    assert.ok(invoices[2].sources.some(ref => ref.id === credited.invoice_allocations[0].id));
+  }
+});
+
+test("跨包件合行、列批及重复义务按实际份额拆分，同项目同物料不相抵", () => {
+  const initial = mergedDelivery(twoBatches(), "merged", "2026-01-20", "3.1", [
+    { obligation: "obl1", quantity: "0.1", columnBatch: "cb1" },
+    { obligation: "obl1", quantity: "2", columnBatch: "cb1" },
+    { obligation: "obl2", quantity: "1", columnBatch: "cb2" },
+  ]);
+  initial.packages[1].values.code = initial.packages[0].values.code;
+  const raw = apply(initial, saveActualInvoice(initial, invoiceFactsFromRows(initial), actual({ lines: [invoiceLine({ quantity: "3.1", materialId: id.material("mat1") })] }))).data;
+  const facts = invoiceFactsFromRows(raw), invoice = facts.invoices[0];
+  const assigned = apply(raw, attributeInvoice(raw, facts, { invoiceId: invoice.id, lineId: invoice.lineIds[0], shares: [
+    { id: "s1", owner: { kind: "columnBatch", columnBatchId: id.batch("cb1") }, quantity: "1" },
+    { id: "s2", owner: { kind: "obligation", obligationId: id.obligation("obl2") }, quantity: "2.1" },
+  ] })).data;
+  assert.equal(purposeProjection(deliveryFactsFromRows(assigned)).normalNetQuantity, "3.1");
+  const scope = { asOf: "2026-02-28", projectId: "proj1", agreementId: "agr1", materialId: "mat1" };
+  const result = buildQuantityComparison(assigned, scope);
+  assert.deepEqual(result.map(item => [item.packageId, item.delivery, item.invoice, item.difference]),
+    [["pkg1", "2.1", "1", "1.1"], ["pkg2", "1", "2.1", "-1.1"]]);
+  assert.deepEqual(result[0].lines.map(part => part.quantity), ["0.1", "2", "1"]);
+  assert.ok(result[0].lines.every(part => part.sources.some(ref => ref.id === "cb1")));
+  assert.deepEqual(buildQuantityComparison(assigned, { ...scope, packageId: "pkg2" }), [result[1]]);
+  for (const key of ["projectId", "agreementId", "materialId", "packageId"])
+    assert.deepEqual(buildQuantityComparison(assigned, { ...scope, [key]: "absent" }), []);
+  assigned.actual_invoice_lines[0].values.quantity = "3.4";
+  assigned.delivery_lines.at(-1).values.quantity = "3.2";
+  const partial = buildQuantityComparison(assigned, { ...scope, packageId: "pkg1" });
+  const known = partial.find(item => item.packageId === "pkg1");
+  assert.deepEqual([known.delivery, known.invoice, known.difference], ["2.1", "1", null]);
+  assert.match(known.reasons.join(" "), /未分配/);
+  const rest = partial.flatMap(item => item.lines).filter(part => !part.shareId);
+  assert.deepEqual(rest.map(part => part.quantity), ["0.1", "0.3"]);
+  assert.ok(rest.every(part => part.reason && part.sources.length >= 2));
+});
+
+test("缺项、无法归属与条件冲突保留独立原行和已知小计，未知不计零", () => {
+  const request = withRequest(confirmed(base(), "d", "2026-01-01", "1", null, null));
+  const { data } = issueBlue(request.data, request, "1", "1000");
+  for (const [table, field, invalid, reason] of [
+    ["actual_invoices", "date", null, /日期/], ["delivery_documents", "date", "", /日期/],
+    ["actual_invoice_lines", "face_unit", null, /单位/], ["actual_invoice_lines", "face_unit", "箱", /单位/],
+    ["actual_invoice_lines", "quantity", "0", /无可核对数量/], ["invoice_request_sources", "project", "proj2", /冲突/],
+    ["invoice_request_sources", "request_line", "missing", /关联/], ["actual_invoices", "currency", "USD", /币种/],
+    ["invoice_allocations", "package", "pkg2", /冲突/], ["invoice_allocations", "invoice", "missing", /冲突/],
+  ]) {
+    const mutated = structuredClone(data);
+    mutated[table].at(-1).values[field] = invalid;
+    const result = buildQuantityComparison(mutated, selection());
+    const lines = result.flatMap(item => item.lines);
+    const name = table + "." + field;
+    assert.match(result.flatMap(item => item.reasons).join(" "), reason, name);
+    assert.ok(result.every(item => item.difference === null && item.direction === "待核对"), name);
+    assert.ok(lines.some(item => item.reason && item.sources.length), name);
+    assert.ok(result.some(item => item[table === "delivery_documents" ? "invoice" : "delivery"] === "1"), name);
+  }
+  const other = structuredClone(data);
+  confirmed(other, "extra", "2026-01-02", "2", "4400", null, null, { unit_price: "22" });
+  const prices = buildQuantityComparison(other, selection());
+  assert.equal(prices.length, 3);
+  assert.ok(prices.every(item => item.direction === "待核对" && item.condition && item.reasons.some(text => text.includes("价格条件"))));
+  assert.deepEqual(prices.filter(item => item.delivery).map(item => item.delivery), ["1", "2"]);
+});
+
+test("同物料另一包件的无单位、未分配票面不会进入当前包件", () => {
+  const data = confirmed(twoBatches(), "d", "2026-01-01", "1", null, null);
+  const next = apply(data, saveActualInvoice(data, invoiceFactsFromRows(data), actual({ packageId: id.package("pkg2"),
+    agreementId: id.agreement("agr1"), lines: [invoiceLine({ materialId: id.material("mat1"), faceUnit: null })] }))).data;
+  const [only] = buildQuantityComparison(next, { ...selection(), packageId: "pkg1" });
+  assert.deepEqual([only.delivery, only.invoice, only.difference], ["1", "0", "1"]);
+  assert.equal(only.lines.length, 1);
+  const [unknown] = buildQuantityComparison(next, { ...selection(), packageId: "pkg2" });
+  assert.deepEqual([unknown.delivery, unknown.invoice, unknown.difference], [null, null, null]);
+  assert.equal(unknown.lines[0].original, "10");
+  assert.match(unknown.lines[0].reason, /票面缺单位.*未分配/);
+});
+
+test("同包件缺物料的票面独立待核对，有明确价格条件冲突的原单不直接相抵", () => {
+  const scope = { asOf: "2026-01-31", projectId: "proj1", agreementId: "agr1", packageId: "pkg1", materialId: "mat1" };
+  const delivery = confirmed(base(), "d", "2026-01-01", "1", "1000", null, null, { unit_price: "10.0000" });
+  const raw = apply(delivery, saveActualInvoice(delivery, invoiceFactsFromRows(delivery), actual({
+    packageId: id.package("pkg1"), agreementId: id.agreement("agr1"),
+    lines: [invoiceLine({ quantity: "1", unitPrice: "11", netAmount: "1100", grossAmount: "1100" })],
+  }))).data;
+  const unknown = buildQuantityComparison(raw, scope);
+  assert.equal(unknown.length, 2);
+  assert.deepEqual(unknown.map(item => item.difference), [null, null]);
+  assert.equal(unknown.find(item => !item.materialId).lines[0].quantity, "1");
+  const facts = invoiceFactsFromRows(raw);
+  const assigned = apply(raw, attributeInvoice(raw, facts, {
+    invoiceId: facts.invoices[0].id, lineId: facts.invoiceLines[0].id,
+    shares: [{ id: "share", owner: { kind: "obligation", obligationId: id.obligation("obl1") }, quantity: "1" }],
+  })).data;
+  const [conflict] = buildQuantityComparison(assigned, scope);
+  assert.deepEqual([conflict.delivery, conflict.invoice, conflict.difference], ["1", "1", null]);
+  assert.match(conflict.reasons.join(" "), /价格条件/);
+  assigned.actual_invoice_lines[0].values.unit_price = "10";
+  assert.equal(buildQuantityComparison(assigned, scope)[0].difference, "0");
+  assigned.price_versions.push(row("v1", { version: 1, agreement: "agr1", currency: "CNY" }));
+  assigned.obligations[0].values.price_version = "v1";
+  const [priced] = buildQuantityComparison(assigned, scope);
+  assert.equal(priced.difference, "0");
+  assert.ok(priced.lines.every(part => part.sources.some(ref => ref.entity === "price_versions" && ref.id === "v1")));
+});
+
+test("首审 F1 原单缺失或阶段未知的交付行保留来源，不把未核实的数量补成零", () => {
+  const data = confirmed(base(), "known", "2026-01-01", "3", null, null);
+  const req = withRequest(data);
+  const { data: actual } = issueBlue(req.data, req, "1", "1000");
+  confirmed(actual, "broken", "2026-01-02", "2", null, null);
+  actual.delivery_lines.at(-1).values.document = "missing";
+  for (const choice of [{}, { projectId: "proj1", agreementId: "agr1", packageId: "pkg1", materialId: "mat1" }]) {
+    const items = buildQuantityComparison(actual, selection(choice));
+    assert.ok(items.every(item => item.direction === "待核对" && item.difference === null));
+    const known = items.find(item => item.invoice === "1");
+    assert.equal(known.delivery, "3");
+    const parts = items.flatMap(item => item.lines);
+    assert.equal(parts.length, 3);
+    const broken = parts.find(part => part.lineId === "l_broken_1");
+    assert.match(broken.reason, /原单/);
+    assert.equal(broken.original, "2");
+    assert.ok(broken.sources.some(ref => ref.id === "s_l_broken_1"));
+  }
+  actual.delivery_lines.at(-1).values.document = "broken";
+  actual.delivery_documents.at(-1).values.phase = null;
+  const [unknown] = buildQuantityComparison(actual, selection());
+  assert.match(unknown.reasons.join(" "), /阶段/);
+  assert.equal(unknown.difference, null);
+  for (const phase of ["instruction_draft", "instruction_open", "delivery_draft"]) {
+    actual.delivery_documents.at(-1).values.phase = phase;
+    const [group] = buildQuantityComparison(actual, selection());
+    assert.equal(group.difference, "2");
+  }
+  actual.delivery_documents.at(-1).values.phase = "delivery_confirmed";
+  actual.delivery_lines.at(-1).values.purpose = null;
+  const [unknownPurpose] = buildQuantityComparison(actual, selection());
+  assert.equal(unknownPurpose.difference, null);
+  assert.match(unknownPurpose.reasons.join(" "), /用途/);
+  actual.delivery_lines.at(-1).values.document = "missing";
+  for (const purpose of ["gift", "afterSales", "repairRecycle"]) {
+    actual.delivery_lines.at(-1).values.purpose = purpose;
+    assert.equal(buildQuantityComparison(actual, selection())[0].difference, "2");
+  }
+  actual.actual_invoice_lines[0].values.invoice = "missing";
+  const missingInvoice = buildQuantityComparison(actual, selection());
+  assert.ok(missingInvoice.every(group => group.difference === null));
+  assert.match(missingInvoice.flatMap(group => group.reasons).join(" "), /原单/);
+});
+
+test("首审 F2 分配及申请来源必须各自具备对应类型的原始关联，其他快照不能替代", () => {
+  const req = withRequest(confirmed(base(), "d", "2026-01-01", "3", null, null));
+  const { data } = issueBlue(req.data, req, "1", "1000");
+  data.invoice_plan_items.push(row("item", { plan_version: "ver", obligation: "obl1" }));
+  data.invoice_plan_versions.push(row("ver", {}));
+  for (const [table, fields, problem] of [
+    ["invoice_request_sources", { obligation: null }, /义务/],
+    ["invoice_request_sources", { source_kind: "planItem", plan_item: "item" }, /计划版本/],
+    ["invoice_request_sources", { source_kind: "planItem", plan_version: "ver" }, /计划项/],
+    ["invoice_request_sources", { source_kind: "columnBatch" }, /列批/],
+    ["invoice_request_sources", { source_kind: "delivery" }, /交付行/],
+    ["invoice_request_sources", { source_kind: "delivery", delivery_line: "l_ins_1" }, /阶段/],
+    ["invoice_request_sources", { source_kind: "instructionLine", delivery_line: "l_d_1" }, /阶段/],
+    ["invoice_request_sources", { source_kind: "instructionLine" }, /指令行/],
+    ["invoice_request_sources", { source_kind: "application" }, /申请行/],
+    ["invoice_request_sources", { source_kind: "invoice" }, /票面行/],
+    ["invoice_request_sources", { source_kind: "originalBlue" }, /原蓝/],
+    ["invoice_request_sources", { source_kind: null }, /类型/],
+    ["invoice_request_sources", { original_blue_allocation: "missing" }, /原蓝/],
+    ["invoice_allocations", { owner_kind: "obligation", obligation: null }, /义务/],
+    ["invoice_allocations", { owner_kind: "columnBatch" }, /列批/],
+    ["invoice_allocations", { owner_kind: "planItem", plan_item: "item" }, /计划版本/],
+    ["invoice_allocations", { owner_kind: "planItem", plan_version: "ver" }, /计划项/],
+    ["invoice_allocations", { owner_kind: "project", project: null }, /项目/],
+    ["invoice_allocations", { owner_kind: "requestSource", application_source: null }, /申请来源/],
+    ["invoice_allocations", { owner_kind: "other" }, /类型/],
+  ]) {
+    const invalid = structuredClone(data);
+    invalid.actual_invoice_lines[0].values.material = "mat1";
+    if (table === "invoice_allocations") invalid.invoice_allocations[0].values.application_source = null;
+    Object.assign(invalid[table][0].values, fields);
+    const [entry] = buildQuantityComparison(invalid, selection());
+    assert.deepEqual([entry.delivery, entry.invoice, entry.difference], ["3", null, null], JSON.stringify(fields));
+    const part = entry.lines.find(item => item.side === "invoice");
+    assert.match(part.reason, problem);
+    assert.ok(part.sources.some(ref => ref.id === invalid[table][0].id));
+  }
+  Object.assign(data.invoice_request_sources[0].values, { source_kind: "delivery", delivery_line: "l_d_1" });
+  assert.equal(buildQuantityComparison(data, selection())[0].difference, "2");
+  Object.assign(data.invoice_allocations[0].values, { owner_kind: "planItem", application_source: null, plan_item: "item", plan_version: "ver" });
+  assert.equal(buildQuantityComparison(data, selection())[0].difference, "2");
+});
+
+test("首审 缺物料影响与包件选择无关，保留同包件的已知小计，不影响另一包件", () => {
+  const initial = confirmed(twoBatches(), "d", "2026-01-12", "3", null, null);
+  mergedDelivery(initial, "other", "2026-01-12", "7", [{ obligation: "obl2", quantity: "7", columnBatch: "cb2" }]);
+  const raw = apply(initial, saveActualInvoice(initial, invoiceFactsFromRows(initial), actual({
+    agreementId: id.agreement("agr1"), packageId: id.package("pkg1"), lines: [invoiceLine({ quantity: "1", materialId: null })],
+  }))).data;
+  const scope = selection({ projectId: "proj1", materialId: "mat1" });
+  const all = buildQuantityComparison(raw, scope);
+  const first = all.filter(item => item.packageId === "pkg1");
+  assert.deepEqual(first, buildQuantityComparison(raw, { ...scope, packageId: "pkg1" }));
+  assert.equal(first.length, 2);
+  const item = first.find(item => item.materialId === "mat1");
+  assert.deepEqual([item.delivery, item.invoice, item.difference], ["3", null, null]);
+  assert.match(item.reasons.join(" "), /未明确物料/);
+  assert.equal(first.find(entry => !entry.materialId).lines[0].original, "1");
+  const second = buildQuantityComparison(raw, { ...scope, packageId: "pkg2" });
+  assert.equal(second.length, 1);
+  assert.equal(second[0].difference, "7");
+  assert.deepEqual(all.filter(item => item.packageId === "pkg2"), second);
+  assert.equal(buildQuantityComparison(raw, { ...scope, asOf: "2026-01-14" }).find(entry => entry.packageId === "pkg1").difference, "3");
+  assert.deepEqual(buildQuantityComparison(raw, { ...scope, materialId: "absent" }), []);
+
+  // 反向核对：同包件已知实票 1 件，另有缺物料且无来源的交付原行。
+  const req = withRequest(confirmed(base(), "d", "2026-01-01", "3", null, null));
+  const reverse = issueBlue(req.data, req, "1", "1000").data;
+  reverse.delivery_lines.at(-1).values.material = null;
+  reverse.delivery_sources.pop();
+  const byProject = buildQuantityComparison(reverse, scope);
+  assert.deepEqual(byProject, buildQuantityComparison(reverse, { ...scope, packageId: "pkg1" }));
+  const invoice = byProject.find(entry => entry.materialId === "mat1");
+  assert.deepEqual([invoice.delivery, invoice.invoice, invoice.difference], [null, "1", null]);
+  assert.equal(byProject.find(entry => !entry.materialId).lines[0].original, "3");
+});
+
+test("F4 申请方向、数量口径及分配冲突只影响所引用的份额，保留同组小计", () => {
+  const initial = confirmed(twoBatches(), "d", "2026-01-01", "3", null, null);
+  mergedDelivery(initial, "other", "2026-01-02", "7", [{ obligation: "obl2", quantity: "7", columnBatch: "cb2" }]);
+  const req = withRequest(initial);
+  const first = issueBlue(req.data, req, "1", "1000");
+  const second = withRequest(first.data, { requestNo: "REQ-2" });
+  const { data } = issueBlue(second.data, second, "0.25", "250", { invoiceNo: "B2" });
+  const scope = selection({ projectId: "proj1", materialId: "mat1" });
+  for (const [head, line, source, reason] of [
+    [{ direction: "red" }, {}, {}, /申请方向/],
+    [{ direction: null }, {}, {}, /申请方向/],
+    [{}, { basis: "amount", quantity: "0" }, { quantity: "0.000" }, /金额型申请/],
+    [{}, { basis: null }, {}, /申请.*口径/],
+    [{}, { quantity: "0" }, {}, /申请行/],
+    [{}, {}, { quantity: "0" }, /申请来源/],
+    [{}, { quantity: "0.5" }, { quantity: "0.5" }, /超过申请来源/],
+    [{}, {}, { quantity: "9" }, /申请行/],
+  ]) {
+    const invalid = structuredClone(data);
+    Object.assign(invalid.invoice_requests[0].values, head);
+    Object.assign(invalid.invoice_request_lines[0].values, line);
+    Object.assign(invalid.invoice_request_sources[0].values, source);
+    assert.throws(() => invoiceFactsFromRows(invalid));
+    const rows = buildQuantityComparison(invalid, scope);
+    const item = rows.find(entry => entry.packageId === "pkg1");
+    assert.deepEqual([item.delivery, item.invoice, item.difference, item.direction], ["3", "0.25", null, "待核对"]);
+    const broken = item.lines.find(part => part.shareId === data.invoice_allocations[0].id);
+    assert.deepEqual([broken.original, broken.quantity], ["1", "1"]);
+    assert.match(broken.reason, reason);
+    const other = rows.find(entry => entry.packageId === "pkg2");
+    assert.equal(other.difference, "7");
+    assert.deepEqual(buildQuantityComparison(invalid, { ...scope, packageId: "pkg2" }), [other]);
+  }
+});
+
+test("F4 合法金额型零分配与折让不造数量，原蓝与红票分别按各自申请核对", () => {
+  const req = withRequest(confirmed(base(), "d", "2026-01-01", "3", null, null));
+  const issued = issueBlue(req.data, req, "10", "10000");
+  const amount = structuredClone(issued.data);
+  Object.assign(amount.invoice_request_lines[0].values, { basis: "amount", quantity: "0" });
+  amount.invoice_request_sources[0].values.quantity = "0.000";
+  amount.actual_invoice_lines[0].values.quantity = "0";
+  amount.invoice_allocations[0].values.quantity = "0.000";
+  assert.doesNotThrow(() => invoiceFactsFromRows(amount));
+  const [zero] = buildQuantityComparison(amount, selection());
+  // 金额型申请可以合法分配零数量。票面仍无实物量可比，不能据此宣称已开零件。
+  assert.deepEqual([zero.delivery, zero.invoice, zero.difference, zero.lines.at(-1).original, zero.lines.at(-1).effect], ["3", null, null, "0", "0"]);
+  assert.deepEqual(zero.reasons, ["票面无可核对数量"]);
+  const missing = structuredClone(amount);
+  Object.assign(missing.actual_invoice_lines[0].values, { quantity: null, face_unit: null });
+  const unknown = buildQuantityComparison(missing, selection()).find(entry => entry.lines.some(part => part.side === "invoice"));
+  assert.deepEqual([unknown.invoice, unknown.difference, unknown.lines.at(-1).original, unknown.lines.at(-1).effect], [null, null, null, null]);
+  assert.match(unknown.reasons.join(" "), /票面缺单位.*无可核对数量/);
+
+  const blueAllocationId = invoiceFactsFromRows(issued.data).allocations[0].id;
+  const red = withRequest(issued.data, { direction: "red", requestNo: "R-REQ", blueAllocationId,
+    line: { quantity: "2", expectedNetAmount: "2000", expectedGrossAmount: "2000" } });
+  const credited = issueRed(red.data, issued.blue, invoiceLine({ redKind: "physicalReturn", quantity: "-1", netAmount: "-1000", grossAmount: "-1000" }));
+  Object.assign(credited.invoice_allocations[1].values, { owner_kind: "requestSource", application_source: credited.invoice_request_sources[1].id });
+  assert.doesNotThrow(() => invoiceFactsFromRows(credited));
+  const [returned] = buildQuantityComparison(credited, selection());
+  assert.deepEqual([returned.invoice, returned.difference], ["9", "-6"]);
+  const discount = structuredClone(credited);
+  Object.assign(discount.invoice_request_lines[1].values, { basis: "amount", quantity: "0" });
+  discount.invoice_request_sources[1].values.quantity = "0";
+  discount.invoice_allocations[1].values.quantity = "0";
+  Object.assign(discount.actual_invoice_lines[1].values, { red_kind: "priceDiscount", quantity: "-8", face_unit: null });
+  assert.doesNotThrow(() => invoiceFactsFromRows(discount));
+  const [valid] = buildQuantityComparison(discount, selection());
+  assert.deepEqual([valid.invoice, valid.difference, valid.lines.at(-1).effect, valid.reasons], ["10", "-7", "0", []]);
+  const invalidAmount = structuredClone(credited);
+  Object.assign(invalidAmount.invoice_request_lines[1].values, { basis: "amount", quantity: "0" });
+  invalidAmount.invoice_request_sources[1].values.quantity = "0";
+  assert.throws(() => invoiceFactsFromRows(invalidAmount), { code: "share_quantity_zero_required" });
+  const [conflict] = buildQuantityComparison(invalidAmount, selection());
+  assert.deepEqual([conflict.invoice, conflict.difference], ["10", null]);
+  assert.match(conflict.lines.at(-1).reason, /金额型申请/);
+  for (const [table, fields, reason] of [
+    ["invoice_requests", { direction: "blue" }, /申请方向/],
+    ["invoice_request_sources", { original_blue_allocation: null }, /原蓝/],
+    ["invoice_request_sources", { original_blue_allocation: "wrong" }, /原蓝/],
+    ["invoice_allocations", { obligation: "obl2" }, /义务/],
+  ]) {
+    const invalid = structuredClone(credited);
+    Object.assign(invalid[table][1].values, fields);
+    assert.throws(() => invoiceFactsFromRows(invalid));
+    const [item] = buildQuantityComparison(invalid, selection());
+    assert.deepEqual([item.invoice, item.difference], ["10", null]);
+    assert.match(item.lines.at(-1).reason, reason);
+  }
+  Object.assign(discount.invoice_request_lines[0].values, { basis: "amount", quantity: "0" });
+  discount.invoice_request_sources[0].values.quantity = "0";
+  const [invalidBlue] = buildQuantityComparison(discount, selection());
+  assert.equal(invalidBlue.difference, null);
+  assert.ok(invalidBlue.lines.filter(line => line.side === "invoice").every(line => /金额型申请/.test(line.reason)));
+});
+
+test("F5 同一来源跨票与关闭按截至日累计，允许分次，超出后不任取某张实票", () => {
+  const req = withRequest(confirmed(base(), "d", "2026-01-01", "3", null, null), { line: {
+    quantity: "1", expectedNetAmount: "1000", expectedGrossAmount: "1000",
+  } });
+  const first = issueBlue(req.data, req, "0.4", "400");
+  const { data } = issueBlue(first.data, req, "0.600", "600", { invoiceNo: "B2", date: "2026-01-17" });
+  const before = selection({ asOf: "2026-01-16" });
+  assert.equal(buildQuantityComparison(data, before)[0].difference, "2.6");
+  assert.equal(buildQuantityComparison(data, selection())[0].difference, "2");
+  const over = structuredClone(data);
+  for (const table of ["actual_invoice_lines", "invoice_allocations"]) over[table][1].values.quantity = "0.601";
+  assert.throws(() => invoiceFactsFromRows(over), { code: "allocation_exceeds_source" });
+  over.invoice_requests.push(row("unrelated", { direction: null }));
+  assert.equal(buildQuantityComparison(over, before)[0].difference, "2.6");
+  const [conflict] = buildQuantityComparison(over, selection());
+  assert.deepEqual([conflict.delivery, conflict.invoice, conflict.difference], ["3", null, null]);
+  assert.deepEqual(conflict.lines.slice(1).map(part => part.quantity), ["0.4", "0.601"]);
+  for (const part of conflict.lines.slice(1)) assert.match(part.reason, /累计.*超过/);
+  const closed = closeSource(first.data, "closeQuantity", req.sourceId, "2026-01-17", "0.6");
+  assert.equal(buildQuantityComparison(closed, selection())[0].difference, "2.6");
+  closed.invoice_adjustments[0].values.quantity = "0.601";
+  assert.throws(() => invoiceFactsFromRows(closed), { code: "allocation_exceeds_source" });
+  assert.equal(buildQuantityComparison(closed, before)[0].difference, "2.6");
+  const [after] = buildQuantityComparison(closed, selection());
+  assert.equal(after.difference, null);
+  assert.ok(after.lines.at(-1).sources.some(ref => ref.id === closed.invoice_adjustments[0].id));
+  closed.invoice_adjustments[0].values.date = null;
+  const unknown = buildQuantityComparison(closed, before)[0];
+  assert.match(unknown.reasons.join(" "), /日期/);
+  assert.doesNotMatch(unknown.reasons.join(" "), /累计执行与关闭超过/);
+  closed.invoice_adjustments[0].values.date = "2026-01-17";
+  closed.invoice_adjustments[0].values.evidence = null;
+  assert.equal(buildQuantityComparison(closed, selection())[0].difference, null);
+});
+
+test("F5 同票拆份、跨包件合行和金额分差不混算；冲突按来源隔离", () => {
+  const req = twoQuantitySources();
+  const data = apply(req.data, saveActualInvoice(req.data, invoiceFactsFromRows(req.data), actual({
+    lines: [invoiceLine({ quantity: "10", netAmount: "9999", grossAmount: "9999" })],
+  }))).data;
+  const facts = invoiceFactsFromRows(data);
+  const share = (id, requestSourceId, quantity) => ({ id, quantity, owner: { kind: "requestSource", requestId: facts.requests[0].id, requestSourceId } });
+  const add = (current, shares) => apply(current, attributeInvoice(current, invoiceFactsFromRows(current), {
+    invoiceId: facts.invoices[0].id, lineId: facts.invoiceLines[0].id, shares,
+  })).data;
+  const saved = add(add(data, [share("first", req.a, "2")]), [share("second", req.a, "4"), share("third", req.b, "4")]);
+  const scope = selection({ materialId: "mat1" });
+  assert.doesNotThrow(() => invoiceFactsFromRows(saved));
+  assert.deepEqual(buildQuantityComparison(saved, scope).map(item => item.invoice), ["6", "4"]);
+  const wrongAmount = structuredClone(saved);
+  Object.assign(wrongAmount.invoice_request_sources[0].values, { net_amount: "5999", gross_amount: "5999" });
+  assert.throws(() => invoiceFactsFromRows(wrongAmount), { code: "request_source_conservation" });
+  assert.ok(buildQuantityComparison(wrongAmount, scope).every(item => item.difference === null));
+  const conflict = structuredClone(saved);
+  conflict.invoice_allocations[0].values.quantity = "2.001";
+  conflict.actual_invoice_lines[0].values.quantity = "10.001";
+  assert.throws(() => invoiceFactsFromRows(conflict), { code: "allocation_exceeds_source" });
+  assert.deepEqual(buildQuantityComparison(conflict, scope).map(item => item.difference), [null, "-4"]);
+  assert.equal(buildQuantityComparison(conflict, { ...scope, packageId: "pkg2" })[0].difference, "-4");
+  const face = structuredClone(saved);
+  face.actual_invoice_lines[0].values.net_amount = face.actual_invoice_lines[0].values.gross_amount = "9998";
+  assert.throws(() => invoiceFactsFromRows(face), { code: "allocation_conservation" });
+  assert.ok(buildQuantityComparison(face, scope).every(item => item.difference === null));
+});
+
+test("F5 申请确认以真实事件为准，后续整单关闭或取消不抹去实票", () => {
+  const req = withRequest(base());
+  const { data } = issueBlue(req.data, req, "1", "1000");
+  data.invoice_adjustments.push(row("confirm", { request: data.invoice_requests[0].id, type: "confirmRequest", date: "2026-01-18", evidence: "合成确认" }));
+  const prior = buildQuantityComparison(data, selection({ asOf: "2026-01-17" }))[0];
+  assert.equal(prior.difference, null);
+  assert.match(prior.reasons.join(" "), /未确认|草稿/);
+  assert.equal(buildQuantityComparison(data, selection({ asOf: "2026-01-18" }))[0].difference, "-1");
+  for (const type of ["closeRequest", "cancelRequest"]) {
+    const done = apply(data, requestAction(data, invoiceFactsFromRows(data), type, req.requestId, "合成终止", "2026-01-22")).data;
+    assert.equal(buildQuantityComparison(done, selection())[0].difference, "-1");
+  }
+  data.invoice_adjustments[0].values.date = null;
+  assert.equal(buildQuantityComparison(data, selection())[0].difference, null);
+  data.invoice_adjustments.length = 0;
+  data.invoice_requests[0].values.date = "2026-02-17";
+  assert.equal(buildQuantityComparison(data, selection())[0].difference, null);
+});
+
+test("F5 原蓝归属的累计数量与金额实冲各受额度限制，保留原蓝小计和历史差数", () => {
+  const req = withRequest(base());
+  const issued = issueBlue(req.data, req, "2", "2000");
+  const first = issueRed(issued.data, issued.blue, invoiceLine({ redKind: "physicalReturn", quantity: "-1", netAmount: "-1000", grossAmount: "-1000" }),
+    { invoiceNo: "R1", date: "2026-01-16" });
+  const next = issueRed(first, issued.blue, invoiceLine({ redKind: "physicalReturn", quantity: "-1", netAmount: "-1000", grossAmount: "-1000" }),
+    { invoiceNo: "R2", date: "2026-01-18" });
+  assert.doesNotThrow(() => invoiceFactsFromRows(next));
+  assert.equal(buildQuantityComparison(next, selection())[0].difference, "0");
+  for (const extra of [{ quantity: "-1.001" }, { net_amount: "-1001", gross_amount: "-1001" }]) {
+    const over = structuredClone(next);
+    for (const table of ["actual_invoice_lines", "invoice_allocations"]) Object.assign(over[table][2].values, extra);
+    assert.throws(() => invoiceFactsFromRows(over), { code: "red_budget_exceeded" });
+    assert.equal(buildQuantityComparison(over, selection({ asOf: "2026-01-17" }))[0].difference, "-1");
+    const [blocked] = buildQuantityComparison(over, selection());
+    assert.deepEqual([blocked.invoice, blocked.difference], ["2", null]);
+    assert.ok(blocked.lines.slice(1).every(part => /原蓝/.test(part.reason)));
+  }
+  const reserved = withRequest(first, { direction: "red", requestNo: "R-REQ", blueAllocationId: invoiceFactsFromRows(first).allocations[0].id,
+    line: { quantity: "1", expectedNetAmount: "1000", expectedGrossAmount: "1000" } }).data;
+  assert.equal(buildQuantityComparison(reserved, selection())[0].difference, "-1");
+  for (const table of ["actual_invoice_lines", "invoice_allocations"]) reserved[table][1].values.quantity = "-1.001";
+  assert.throws(() => invoiceFactsFromRows(reserved), { code: "red_budget_exceeded" });
+  assert.equal(buildQuantityComparison(reserved, selection())[0].difference, null);
+});
+
+test("F5 同票不同原蓝归属各自核实红冲额度，另一包件和已知小计不受影响", () => {
+  const initial = twoBatches();
+  const raw = apply(initial, saveActualInvoice(initial, invoiceFactsFromRows(initial), actual({
+    lines: [invoiceLine({ quantity: "2", materialId: id.material("mat1"), netAmount: "2000", grossAmount: "2000" })],
+  }))).data;
+  const facts = invoiceFactsFromRows(raw), blue = facts.invoices[0];
+  const owner = key => ({ kind: "obligation", obligationId: id.obligation(key) });
+  const assigned = apply(raw, attributeInvoice(raw, facts, { invoiceId: blue.id, lineId: blue.lineIds[0], shares: [
+    { id: "a", owner: owner("obl1"), quantity: "1" }, { id: "b", owner: owner("obl2"), quantity: "1" },
+  ] })).data;
+  const registered = apply(assigned, saveActualInvoice(assigned, invoiceFactsFromRows(assigned), actual({
+    invoiceNo: "R", direction: "red", originalInvoiceId: blue.id,
+    lines: [invoiceLine({ redKind: "physicalReturn", quantity: "-1.5", materialId: id.material("mat1"), netAmount: "-1500", grossAmount: "-1500" })],
+  }))).data;
+  const stored = invoiceFactsFromRows(registered), red = stored.invoices.at(-1);
+  const credited = apply(registered, attributeInvoice(registered, stored, {
+    invoiceId: red.id, lineId: red.lineIds[0], shares: [
+      { id: "ra", owner: owner("obl1"), originalBlueAllocationId: stored.allocations[0].id, quantity: "-1" },
+      { id: "rb", owner: owner("obl2"), originalBlueAllocationId: stored.allocations[1].id, quantity: "-0.5" },
+    ],
+  })).data;
+  assert.doesNotThrow(() => invoiceFactsFromRows(credited));
+  const valid = buildQuantityComparison(credited, selection());
+  assert.deepEqual(valid.map(group => group.invoice), ["0", "0.5"]);
+  credited.actual_invoice_lines[1].values.quantity = "-1.501";
+  credited.invoice_allocations[2].values.quantity = "-1.001";
+  assert.throws(() => invoiceFactsFromRows(credited), { code: "red_budget_exceeded" });
+  const [first, second] = buildQuantityComparison(credited, selection());
+  assert.deepEqual([first.invoice, first.difference], ["1", null]);
+  assert.match(first.lines.at(-1).reason, /原蓝/);
+  // 两包件看到同一张红票更新后的原始总量，第二份的数量、依据、已知净额和差数都不变。
+  assert.deepEqual(second, { ...valid[1], lines: [
+    valid[1].lines[0], { ...valid[1].lines[1], original: "-1.501", effect: "-1.501" },
+  ] });
+  assert.deepEqual(buildQuantityComparison(credited, selection({ packageId: "pkg2" })), [second]);
+});
+
+test("F6 同号异代码可分列计量，重复身份按截至日隔离，保留其他票据小计", () => {
+  const req = withRequest(confirmed(base(), "d", "2026-01-02", "3", null, null));
+  const first = issueBlue(req.data, req, "1", "1000", { invoiceCode: "A" });
+  const second = issueBlue(first.data, req, "1", "1000", { invoiceCode: "B", date: "2026-01-18" });
+  assert.equal(buildQuantityComparison(second.data, selection())[0].difference, "1");
+  const { data } = issueBlue(second.data, req, "0.5", "500", { invoiceNo: "GOOD" });
+  for (const code of ["A", null]) {
+    data.actual_invoices[0].values.invoice_code = data.actual_invoices[1].values.invoice_code = code;
+    assert.throws(() => invoiceFactsFromRows(data), { code: "invoice_duplicate_identity" });
+    const [before] = buildQuantityComparison(data, selection({ asOf: "2026-01-17" }));
+    assert.equal(before.difference, "1.5");
+    const [after] = buildQuantityComparison(data, selection({ asOf: "2026-01-18" }));
+    assert.deepEqual([after.delivery, after.invoice, after.difference], ["3", "0.5", null]);
+    assert.deepEqual(after.lines.filter(item => /票据身份重复/.test(item.reason)).map(item => item.documentId),
+      data.actual_invoices.slice(0, 2).map(item => item.id));
+  }
+});
+
+test("F7 单笔及分次退回按原行累计，不按来源份数重计，不跨原行借量", () => {
+  const data = confirmed(base(), "original", "2026-01-01", "3", null, null);
+  confirmed(data, "other", "2026-01-02", "5", null, null);
+  const original = { purpose: "salesReturn", original_line: "l_original_1" };
+  confirmed(data, "r1", "2026-01-03", "2", null, null, null, original);
+  confirmed(data, "r2", "2026-01-04", "1", null, null, null, original);
+  confirmed(data, "r3", "2026-01-04", "4", null, null, null, { ...original, original_line: "l_other_1" });
+  assert.doesNotThrow(() => deliveryFactsFromRows(data));
+  assert.equal(buildQuantityComparison(data, selection())[0].difference, "1");
+  data.delivery_lines[4].values.quantity = data.delivery_sources[4].values.quantity = "1.001";
+  assert.throws(() => deliveryFactsFromRows(data), { code: "delivery_return_excess" });
+  assert.equal(buildQuantityComparison(data, selection({ asOf: "2026-01-03" }))[0].difference, "6");
+  const [item] = buildQuantityComparison(data, selection());
+  assert.deepEqual([item.delivery, item.invoice, item.difference], ["4", null, null]);
+  assert.deepEqual(item.lines.filter(part => /退回.*超过/.test(part.reason)).map(part => part.lineId), ["l_r1_1", "l_r2_1"]);
+  data.delivery_documents[4].values.phase = "delivery_draft";
+  assert.equal(buildQuantityComparison(data, selection())[0].difference, "2");
+  data.delivery_lines[3].values.quantity = data.delivery_sources[3].values.quantity = "3.001";
+  assert.throws(() => deliveryFactsFromRows(data), { code: "delivery_return_excess" });
+  assert.equal(buildQuantityComparison(data, selection())[0].difference, null);
+  data.delivery_sources[3].values.quantity = "1";
+  data.delivery_sources.push(row("split", { ...data.delivery_sources[3].values, order: 2, quantity: "2" }));
+  data.delivery_lines[3].values.quantity = "3";
+  assert.equal(buildQuantityComparison(data, selection())[0].difference, "1");
+});
+
+test("F7 销售退回不能以截至日后或缺日期的原交付冲减，保留退回来源", () => {
+  const data = confirmed(base(), "original", "2026-02-01", "3", null, null);
+  data.obligations[0].values.confirmed = "1";
+  confirmed(data, "r", "2026-01-17", "1", null, null, null, { purpose: "salesReturn", original_line: "l_original_1" });
+  assert.equal(buildQuantityComparison(data, selection({ asOf: "2026-02-01" }))[0].difference, "2");
+  assert.equal(buildQuantityComparison(data, selection({ asOf: "2026-01-16" }))[0].difference, "0");
+  for (const date of ["2026-02-01", null, "invalid"]) {
+    data.delivery_documents[1].values.date = date;
+    const result = buildQuantityComparison(data, selection());
+    assert.ok(result.every(item => item.difference === null));
+    const part = result.flatMap(item => item.lines).find(item => item.lineId === "l_r_1");
+    assert.match(part.reason, /原交付.*日期|原交付.*截至日/);
+    assert.equal(part.original, "1");
+    assert.ok(part.sources.some(ref => ref.id === "s_l_r_1"));
+  }
+});
+
+test("F6 缺票面行的分配按来源独立保留，不伪造原量，不影响另一包件", () => {
+  const input = confirmed(twoBatches(), "d", "2026-01-01", "3", null, null);
+  mergedDelivery(input, "other", "2026-01-01", "5", [{ obligation: "obl2", quantity: "5", columnBatch: "cb2" }]);
+  const req = withRequest(input), { data } = issueBlue(req.data, req, "1", "1000");
+  data.actual_invoice_lines = [];
+  const selected = selection({ projectId: "proj1", materialId: "mat1", agreementId: "agr1" });
+  assert.equal(buildQuantityComparison(data, { ...selected, asOf: "2026-01-14" })[0].difference, "3");
+  for (const id of ["gone", null]) {
+    data.invoice_allocations[0].values.actual_line = id;
+    const all = buildQuantityComparison(data, selected);
+    const affected = all.filter(item => item.packageId === "pkg1");
+    assert.deepEqual(affected, buildQuantityComparison(data, { ...selected, packageId: "pkg1" }));
+    assert.ok(affected.length && affected.every(item => item.difference === null && item.invoice === null));
+    const parts = affected.flatMap(item => item.lines).filter(part => part.side === "invoice");
+    assert.equal(parts.length, 1);
+    const [orphan] = parts;
+    assert.deepEqual([orphan.original, orphan.effect, orphan.quantity, orphan.unit], [null, null, "1", null]);
+    assert.match(orphan.reason, /票面行缺失/);
+    for (const entity of ["invoice_allocations", "actual_invoices", "invoice_request_sources", "obligations"])
+      assert.ok(orphan.sources.some(ref => ref.entity === entity));
+    assert.equal(all.find(item => item.packageId === "pkg2").difference, "5");
+  }
+});
+
+test("F6 整张票的合同约束覆盖不同分配行，筛选单合同不隐藏冲突", () => {
+  const req = withRequest(confirmed(base(), "d", "2026-01-01", "3", null, null));
+  const { data } = issueBlue(req.data, req, "1", "1000");
+  data.agreements.push(row("agr2", { code: "C2", currency: "CNY" }));
+  data.actual_invoices[0].values.agreement = null;
+  data.actual_invoice_lines.push(row("face2", { ...data.actual_invoice_lines[0].values, order: 2 }));
+  data.invoice_allocations[0].values.agreement = null;
+  data.invoice_allocations.push(row("share2", { ...data.invoice_allocations[0].values, actual_line: "face2",
+    owner_kind: "obligation", application_source: null, agreement: "agr2" }));
+  assert.throws(() => invoiceFactsFromRows(data), { code: "allocation_contract_mismatch" });
+  const all = buildQuantityComparison(data, selection());
+  assert.equal(all.length, 2);
+  for (const item of all) {
+    assert.equal(item.difference, null);
+    assert.match(item.reasons.join(" "), /合同.*冲突/);
+    assert.deepEqual(buildQuantityComparison(data, selection({ agreementId: item.agreementId })), [item]);
+  }
+  data.invoice_allocations[1].values.agreement = "agr1";
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  assert.equal(buildQuantityComparison(data, selection())[0].difference, "1");
+});
+
+test("F7 退回缺少原行一侧的项目、包件或合同快照，不能用另一侧补齐后冲减", () => {
+  const data = confirmed(base(), "original", "2026-01-01", "3", null, null);
+  confirmed(data, "r", "2026-01-02", "1", null, null, null, { purpose: "salesReturn", original_line: "l_original_1" });
+  for (const key of ["package", "project", "agreement"]) {
+    const invalid = structuredClone(data);
+    invalid[key === "agreement" ? "delivery_documents" : "delivery_lines"].at(-1).values[key] = null;
+    assert.throws(() => deliveryFactsFromRows(invalid));
+    const [item] = buildQuantityComparison(invalid, selection());
+    assert.deepEqual([item.delivery, item.difference], ["3", null], key);
+    assert.match(item.lines.find(part => part.kind === "销售退回").reason, /原交付/);
+  }
+});
+
+test("F6 缺所属行的交付来源只保留依据，不确定实际阶段，不污染其他包件", () => {
+  const input = confirmed(twoBatches(), "d", "2026-01-01", "3", null, null);
+  mergedDelivery(input, "other", "2026-01-01", "5", [{ obligation: "obl2", quantity: "5", columnBatch: "cb2" }]);
+  input.delivery_lines = input.delivery_lines.filter(line => line.id !== "l_d_1");
+  const req = withRequest(input), { data } = issueBlue(req.data, req, "1", "1000");
+  const scope = selection({ projectId: "proj1", materialId: "mat1", agreementId: "agr1" });
+  const result = buildQuantityComparison(data, scope);
+  const affected = result.filter(group => group.packageId === "pkg1");
+  assert.ok(affected.every(item => item.delivery === null && item.difference === null));
+  assert.ok(affected.some(item => item.invoice === "1"));
+  const orphan = affected.flatMap(item => item.lines).find(part => part.shareId === "s_l_d_1");
+  assert.deepEqual([orphan.original, orphan.quantity, orphan.effect], [null, "3", null]);
+  assert.match(orphan.reason, /所属行.*阶段/);
+  assert.ok(orphan.sources.some(ref => ref.id === "obl1"));
+  assert.equal(result.find(group => group.packageId === "pkg2").difference, "5");
+});
+
+test("F8 已知包件内缺合同的未分配票面不消失，仍按项目、物料和业务日隔离", () => {
+  const initial = confirmed(twoBatches(), "d", "2026-01-12", "3", null, null);
+  mergedDelivery(initial, "other", "2026-01-12", "7", [{ obligation: "obl2", quantity: "7" }]);
+  const data = apply(initial, saveActualInvoice(initial, invoiceFactsFromRows(initial), actual({
+    packageId: id.package("pkg1"), lines: [invoiceLine({ quantity: "1", materialId: id.material("mat1") })],
+  }))).data;
+  data.actual_invoices[0].values.agreement = null;
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  const scope = selection({ projectId: "proj1", materialId: "mat1" });
+  for (const agreementId of [undefined, "agr1"]) {
+    const rows = buildQuantityComparison(data, { ...scope, agreementId });
+    const first = rows.filter(item => item.packageId === "pkg1");
+    assert.deepEqual(first, buildQuantityComparison(data, { ...scope, agreementId, packageId: "pkg1" }));
+    assert.equal(first.length, 2);
+    const known = first.find(item => item.agreementId === "agr1");
+    assert.deepEqual([known.delivery, known.invoice, known.difference], ["3", null, null]);
+    assert.match(known.reasons.join(" "), /合同/);
+    const unknown = first.find(item => !item.agreementId);
+    assert.equal(unknown.lines[0].original, "1");
+    assert.match(unknown.lines[0].reason, /未分配/);
+    assert.equal(rows.find(item => item.packageId === "pkg2").difference, "7");
+  }
+  for (const key of ["agreementId", "projectId", "materialId", "packageId"])
+    assert.deepEqual(buildQuantityComparison(data, { ...scope, [key]: "absent" }), []);
+  assert.equal(buildQuantityComparison(data, { ...scope, asOf: "2026-01-14" })[0].difference, "3");
+  data.agreements.push(row("agr2", { code: "C2", currency: "CNY" }));
+  data.actual_invoices[0].values.agreement = "agr2";
+  const separate = buildQuantityComparison(data, { ...scope, agreementId: "agr1", packageId: "pkg1" });
+  assert.deepEqual(separate.map(item => item.difference), ["3"]);
+});
+
+test("F9 指令来源按真实角色与行快照核验，断链只影响相关份额", () => {
+  const data = confirmed(base(), "d", "2026-01-10", "3", null, "s_l_ins_1");
+  confirmed(data, "ok", "2026-01-10", "2", null, null);
+  assert.doesNotThrow(() => deliveryFactsFromRows(data));
+  assert.equal(buildQuantityComparison(data, selection())[0].difference, "5");
+  for (const [table, index, patch, code] of [
+    ["delivery_sources", 1, { instruction_source: "s_l_d_1" }, "delivery_source_role"],
+    ["delivery_sources", 1, { instruction_source: "s_l_ok_1" }, "delivery_source_role"],
+    ["delivery_sources", 1, { transferred_from: "s_l_ins_1" }, "delivery_source_role"],
+    ["delivery_documents", 0, { phase: "instruction_draft" }, "delivery_source_role"],
+    ["delivery_documents", 0, { agreement: null }, "delivery_source_identity"],
+    ["delivery_documents", 0, { date: null }, "date_format"],
+    ["delivery_lines", 0, { unit: "箱" }, "delivery_source_identity"],
+    ["delivery_sources", 0, { owner_line: "missing" }, "delivery_reference_broken"],
+    ["delivery_sources", 0, { obligation: "missing" }, "delivery_reference_broken"],
+  ]) {
+    const copy = structuredClone(data);
+    Object.assign(copy[table][index].values, patch);
+    assert.throws(() => deliveryFactsFromRows(copy), { code });
+    const [group] = buildQuantityComparison(copy, selection({ agreementId: "agr1", packageId: "pkg1" }));
+    assert.deepEqual([group.delivery, group.difference], ["2", null], JSON.stringify(patch));
+    const part = group.lines.find(item => item.shareId === "s_l_d_1");
+    assert.match(part.reason, /指令|来源|承接/);
+    assert.equal(part.original, "3");
+    assert.ok(part.sources.some(ref => ref.id === copy.delivery_sources[1].values.instruction_source));
+  }
+  data.delivery_documents[0].values.date = "2026-02-01";
+  const [before] = buildQuantityComparison(data, selection());
+  assert.deepEqual([before.delivery, before.difference], ["2", null]);
+  assert.match(before.reasons.join(" "), /日期|截至日|截止日/);
+  const [after] = buildQuantityComparison(data, selection({ asOf: "2026-02-01" }));
+  assert.equal(after.difference, "5");
+  for (const id of ["ins", "l_ins_1", "s_l_ins_1"]) assert.ok(after.lines[0].sources.some(ref => ref.id === id));
+});
+
+test("F9 同一指令分次执行仅累计截至日已确认量，关闭不抹去历史，上限不能跨源借用", () => {
+  const data = confirmed(twoBatches(), "d", "2026-01-10", "3.001", null, "s_l_ins_1");
+  confirmed(data, "second", "2026-01-11", "6.999", null, "s_l_ins_1");
+  confirmed(data, "extra", "2026-01-12", "0.001", null, "s_l_ins_1");
+  mergedDelivery(data, "other", "2026-01-10", "7", [{ obligation: "obl2", quantity: "7" }]);
+  const scope = selection({ packageId: "pkg1" });
+  for (const phase of ["instruction_open", "instruction_closed"]) {
+    if (phase === "instruction_closed")
+      Object.assign(data.delivery_documents[0].values, { phase, closed_date: "2026-01-13", closed_reason: "完成" });
+    assert.equal(buildQuantityComparison(data, { ...scope, asOf: "2026-01-11" })[0].difference, "10");
+    const [over] = buildQuantityComparison(data, scope);
+    assert.deepEqual([over.delivery, over.difference], [null, null]);
+    assert.equal(over.lines.length, 3);
+    assert.ok(over.lines.every(line => /指令.*超过/.test(line.reason)));
+    assert.equal(buildQuantityComparison(data, selection({ packageId: "pkg2" }))[0].difference, "7");
+    data.delivery_documents[3].values.phase = "delivery_draft";
+    assert.equal(buildQuantityComparison(data, scope)[0].difference, "10");
+    data.delivery_documents[3].values.phase = "delivery_confirmed";
+  }
+});
+
+test("F9 合法转移沿用原指令的分次执行余量，转移来源断链不能作为实际依据", () => {
+  const data = confirmed(base(), "d", "2026-01-10", "3", null, "s_l_ins_1");
+  Object.assign(data.delivery_documents[0].values, { phase: "instruction_transferred", transferred_to: "new" });
+  data.delivery_documents.push(document("new", "instruction_open", "INS-2", "2026-01-11"));
+  data.delivery_lines.push(line("new", 1, "7", null));
+  data.delivery_sources.push(source("l_new_1", 1, "7", null, { transferred_from: "s_l_ins_1" }));
+  confirmed(data, "next", "2026-01-12", "2", null, "s_l_new_1");
+  assert.doesNotThrow(() => deliveryFactsFromRows(data));
+  assert.equal(buildQuantityComparison(data, selection())[0].difference, "5");
+  assert.equal(buildQuantityComparison(data, selection({ asOf: "2026-01-10" }))[0].difference, "3");
+  data.delivery_sources[2].values.quantity = "6";
+  assert.throws(() => deliveryFactsFromRows(data), { code: "delivery_transfer_source" });
+  const [group] = buildQuantityComparison(data, selection());
+  assert.deepEqual([group.delivery, group.difference], ["3", null]);
+  assert.match(group.lines[1].reason, /转移/);
+  assert.ok(group.lines[1].sources.some(ref => ref.id === "s_l_ins_1"));
+});
+
+test("F9 同行多份只排除承接错误的来源，另一个包件和不承接的份额仍保留", () => {
+  const data = mergedDelivery(twoBatches(), "merged", "2026-01-12", "6", [
+    { obligation: "obl1", quantity: "2" }, { obligation: "obl1", quantity: "1" }, { obligation: "obl2", quantity: "3" },
+  ]);
+  data.delivery_sources[1].values.instruction_source = "s_l_ins_1";
+  data.delivery_sources[2].values.instruction_source = "s_l_ins_1";
+  assert.doesNotThrow(() => deliveryFactsFromRows(data));
+  const first = selection({ packageId: "pkg1" }), second = selection({ packageId: "pkg2" });
+  assert.equal(buildQuantityComparison(data, first)[0].difference, "3");
+  data.delivery_sources[2].values.instruction_source = "s_merged_3";
+  assert.throws(() => deliveryFactsFromRows(data), { code: "delivery_source_role" });
+  const [group] = buildQuantityComparison(data, first);
+  assert.deepEqual([group.delivery, group.invoice, group.difference], ["2", null, null]);
+  assert.equal(group.lines[0].reason, "");
+  assert.match(group.lines[1].reason, /指令/);
+  assert.equal(buildQuantityComparison(data, second)[0].difference, "3");
+
+  data.delivery_sources[2].values.instruction_source = null;
+  data.delivery_lines[0] = line("ins", 1, "9", null);
+  data.delivery_sources[0] = source("l_ins_1", 1, "10", null);
+  assert.throws(() => deliveryFactsFromRows(data), { code: "delivery_line_over_allocated" });
+  const [over] = buildQuantityComparison(data, first);
+  assert.deepEqual([over.delivery, over.difference], ["1", null]);
+  assert.match(over.lines[0].reason, /来源数量.*超过/);
+  assert.equal(buildQuantityComparison(data, second)[0].difference, "3");
+});
+
+test("F8 已有实票小计遇另一张未分配缺合同票面时保留，两边均不计入待核对份额", () => {
+  const request = withRequest(confirmed(base(), "d", "2026-01-10", "3", null, null));
+  const data = issueBlue(request.data, request, "1", "1000").data;
+  const pending = apply(data, saveActualInvoice(data, invoiceFactsFromRows(data), actual({
+    invoiceNo: "B-OTHER", packageId: id.package("pkg1"),
+    lines: [invoiceLine({ quantity: "2", materialId: id.material("mat1") })],
+  }))).data;
+  pending.actual_invoices.at(-1).values.agreement = null;
+  assert.doesNotThrow(() => invoiceFactsFromRows(pending));
+  const scope = selection({ projectId: "proj1", packageId: "pkg1", materialId: "mat1" });
+  const groups = buildQuantityComparison(pending, scope);
+  assert.deepEqual(buildQuantityComparison(pending, { ...scope, agreementId: "agr1" }), groups);
+  assert.deepEqual(groups.map(group => [group.delivery, group.invoice, group.difference]), [["3", "1", null], [null, null, null]]);
+  assert.equal(groups[1].lines[0].quantity, "2");
+});
+
+function deliveryIdentityFixture() {
+  const initial = confirmed(twoBatches(), "d", "2026-01-10", "3", null, null);
+  mergedDelivery(initial, "other", "2026-01-10", "7", [{ obligation: "obl2", quantity: "7" }]);
+  const request = withRequest(initial, { projectId: null });
+  const data = issueBlue(request.data, request, "1", "1000").data;
+  data.projects.push(row("proj2", { code: "B" }), row("proj3", { code: "C" }));
+  data.obligations[0].values.confirmed = "1";
+  return data;
+}
+
+for (const [field, code, reason] of [
+  ["project", "delivery_project_snapshot", /项目快照/],
+  ["material", "id_format", /物料/],
+]) {
+  test("F10 交付原行缺 " + field + " 时包件与来源义务不能代填，仍可核对票量及追溯原行", () => {
+    const data = deliveryIdentityFixture();
+    data.delivery_lines[1].values[field] = null;
+    assert.throws(() => deliveryFactsFromRows(data), { code });
+    const scope = selection({ projectId: "proj1", agreementId: "agr1", materialId: "mat1" });
+    const all = buildQuantityComparison(data, scope);
+    const affected = all.filter(group => group.packageId === "pkg1");
+    assert.deepEqual(buildQuantityComparison(data, { ...scope, packageId: "pkg1" }), affected);
+    assert.equal(all.find(group => group.packageId === "pkg2").difference, "7");
+    assert.ok(affected.some(group => group.invoice === "1"));
+    assert.ok(affected.every(group => group.delivery === null && group.difference === null && group.direction === "待核对"));
+    const parts = affected.flatMap(group => group.lines).filter(part => part.side === "delivery");
+    assert.equal(parts.length, 1);
+    assert.deepEqual([parts[0].original, parts[0].quantity, parts[0].shareId], ["3", "3", "s_l_d_1"]);
+    assert.match(parts[0].reason, reason);
+    for (const id of ["d", "l_d_1", "s_l_d_1", "obl1"]) assert.ok(parts[0].sources.some(ref => ref.id === id));
+    const prior = buildQuantityComparison(data, { ...scope, packageId: "pkg1", asOf: "2026-01-09" });
+    assert.deepEqual(prior.map(group => group.difference), ["0"]);
+  });
+}
+
+test("F10 包件改属不改历史交付，缺项目的原行只提示相交范围，不归入现项目", () => {
+  const data = deliveryIdentityFixture();
+  data.packages[0].values.project = "proj2";
+  const scope = selection({ packageId: "pkg1", agreementId: "agr1", materialId: "mat1" });
+  const historical = buildQuantityComparison(data, scope);
+  assert.deepEqual(historical.map(group => [group.projectId, group.delivery, group.invoice, group.difference]), [["proj1", "3", "1", "2"]]);
+  data.delivery_lines[1].values.project = null;
+  for (const projectId of [undefined, "proj1", "proj2"]) {
+    const groups = buildQuantityComparison(data, { ...scope, projectId });
+    assert.ok(groups.every(group => group.delivery === null && group.difference === null && group.direction === "待核对"));
+    const pending = groups.find(group => group.lines.some(part => part.lineId === "l_d_1"));
+    assert.equal(pending.projectId, null);
+    assert.match(pending.reasons.join(" "), /项目快照/);
+    if (projectId !== "proj2") {
+      const known = groups.find(group => group.projectId === "proj1");
+      assert.equal(known.invoice, "1");
+      assert.match(known.reasons.join(" "), /项目/);
+    } else assert.ok(groups.every(group => group.invoice === null));
+  }
+  for (const invalid of [{ projectId: "proj3" }, { agreementId: "absent" }, { materialId: "absent" }])
+    assert.deepEqual(buildQuantityComparison(data, { ...scope, ...invalid }), []);
+  confirmed(data, "good", "2026-01-11", "2", null, null);
+  const known = buildQuantityComparison(data, scope).find(group => group.projectId === "proj1");
+  assert.deepEqual([known.delivery, known.invoice, known.difference], ["2", "1", null]);
+});
+
+test("F10 合行可不指定唯一包件，各份额仍共用原行的必填项目和物料", () => {
+  const data = mergedDelivery(twoBatches(), "merged", "2026-01-10", "4", [
+    { obligation: "obl1", quantity: "1" }, { obligation: "obl2", quantity: "3" },
+  ]);
+  assert.doesNotThrow(() => deliveryFactsFromRows(data));
+  for (const [packageId, quantity] of [["pkg1", "1"], ["pkg2", "3"]]) {
+    const scope = selection({ packageId, projectId: "proj1", materialId: "mat1" });
+    assert.equal(buildQuantityComparison(data, scope)[0].difference, quantity);
+    for (const patch of [{ project: null }, { material: null }, { project: null, material: null }]) {
+      const broken = structuredClone(data);
+      Object.assign(broken.delivery_lines[1].values, patch);
+      const groups = buildQuantityComparison(broken, scope);
+      assert.deepEqual(groups.flatMap(group => group.lines.map(part => part.quantity)), [quantity]);
+      assert.ok(groups.every(group => group.delivery === null && group.difference === null));
+    }
+  }
+});
+
+test("缺包件的项目实票在筛选前后独立保留，其他身份、单位、币种及日期不串入", () => {
+  const data = deliveryIdentityFixture();
+  Object.assign(data.actual_invoices[0].values, { package: null, agreement: "agr1" });
+  data.actual_invoice_lines[0].values.material = "mat1";
+  Object.assign(data.invoice_allocations[0].values, {
+    owner_kind: "project", project: "proj1", agreement: "agr1", application_source: null, obligation: null, package: null,
+  });
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  const all = buildQuantityComparison(data, selection());
+  assert.equal(all.length, 3);
+  const raw = all.find(group => !group.packageId);
+  assert.match(raw.reasons.join(" "), /未归属包件/);
+  assert.deepEqual(raw.lines.map(part => [part.quantity, part.shareId]), [["1", data.invoice_allocations[0].id]]);
+  for (const [packageId, quantity] of [["pkg1", "3"], ["pkg2", "7"]]) {
+    const known = all.find(group => group.packageId === packageId);
+    assert.deepEqual([known.delivery, known.invoice, known.difference], [quantity, null, null]);
+    assert.match(known.reasons.join(" "), /包件/);
+    const scope = selection({ projectId: "proj1", agreementId: "agr1", materialId: "mat1", packageId });
+    assert.deepEqual(buildQuantityComparison(data, scope), [known, raw]);
+    assert.equal(buildQuantityComparison(data, { ...scope, asOf: "2026-01-14" })[0].difference, quantity);
+    for (const [table, key, value] of [
+      ["actual_invoice_lines", "material", "mat2"], ["invoice_allocations", "project", "proj2"],
+      ["actual_invoice_lines", "face_unit", "箱"], ["actual_invoices", "currency", "USD"],
+      ["actual_invoices", "agreement", "agr2"],
+    ]) {
+      const copy = structuredClone(data);
+      copy.materials.push(row("mat2", { unit: "件" }));
+      copy.agreements.push(row("agr2", { currency: "CNY" }));
+      copy[table][0].values[key] = value;
+      if (key === "agreement") copy.invoice_allocations[0].values.agreement = value;
+      const result = buildQuantityComparison(copy, scope);
+      assert.deepEqual(result.map(group => group.difference), [quantity], key);
+    }
+  }
+});
+
+function contractOnlyInvoice() {
+  const data = deliveryIdentityFixture();
+  data.packages[1].values.project = data.delivery_lines[2].values.project = "proj2";
+  data.invoice_allocations = [];
+  Object.assign(data.actual_invoices[0].values, { agreement: "agr1", package: null });
+  data.actual_invoice_lines[0].values.material = "mat1";
+  assert.doesNotThrow(() => deliveryFactsFromRows(data));
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  return data;
+}
+
+test("F11 合同跨项目时未分配票面独立保留一次，不能填成各包件的实票零或分摊数量", () => {
+  const data = contractOnlyInvoice();
+  const all = buildQuantityComparison(data, selection({ agreementId: "agr1" }));
+  assert.equal(all.length, 3);
+  const pending = all.find(item => !item.packageId);
+  assert.deepEqual([pending.projectId, pending.agreementId, pending.invoice, pending.difference], [null, "agr1", null, null]);
+  assert.deepEqual(all.flatMap(item => item.lines.filter(part => part.side === "invoice").map(part => part.original)), ["1"]);
+  for (const [projectId, packageId, quantity] of [["proj1", "pkg1", "3"], ["proj2", "pkg2", "7"]]) {
+    const item = all.find(group => group.packageId === packageId);
+    assert.deepEqual([item.delivery, item.invoice, item.difference, item.direction], [quantity, null, null, "待核对"]);
+    assert.match(item.reasons.join(" "), /同合同/);
+    for (const filters of [{ projectId }, { packageId }, { projectId, agreementId: "agr1", packageId, materialId: "mat1" }])
+      assert.deepEqual(buildQuantityComparison(data, selection(filters)), [item, pending]);
+    const prior = buildQuantityComparison(data, selection({ packageId, asOf: "2026-01-14" }));
+    assert.deepEqual(prior.map(group => group.difference), [quantity]);
+    assert.deepEqual(buildQuantityComparison(data, selection({ packageId, asOf: "2026-01-15" })), [item, pending]);
+  }
+  assert.deepEqual(buildQuantityComparison(data, selection({ projectId: "proj3" })), []);
+});
+
+test("F11 合同相交按业务快照和原始单位币种判断，缺项有依据才影响相关包件", () => {
+  const data = contractOnlyInvoice();
+  data.agreements.push(row("agr2", { ...data.agreements[0].values }));
+  data.materials.push(row("mat2", { ...data.materials[0].values }));
+  // 包件现绑定仍是 agr1。原交付属于同名的另一份合同，不能仅凭现绑定得到相交结论。
+  data.delivery_documents[2].values.agreement = "agr2";
+  const mixed = buildQuantityComparison(data, selection());
+  assert.equal(mixed.find(group => group.packageId === "pkg1").difference, null);
+  assert.equal(mixed.find(group => group.packageId === "pkg2").difference, "7");
+  assert.deepEqual(buildQuantityComparison(data, selection({ packageId: "pkg2" })).map(group => group.difference), ["7"]);
+  for (const [table, field, value, affected] of [
+    ["actual_invoices", "agreement", null, false], ["actual_invoices", "agreement", "agr2", false],
+    ["actual_invoice_lines", "material", "mat2", false], ["actual_invoice_lines", "material", null, true],
+    ["actual_invoice_lines", "face_unit", "箱", false], ["actual_invoice_lines", "face_unit", null, true],
+    ["actual_invoices", "currency", "USD", false], ["actual_invoices", "date", null, true],
+  ]) {
+    const copy = structuredClone(data);
+    copy[table][0].values[field] = value;
+    const result = buildQuantityComparison(copy, selection({ packageId: "pkg1", materialId: "mat1" }));
+    assert.deepEqual(result.map(group => group.difference), affected ? [null, null] : ["3"], field + "=" + value);
+    assert.equal(result[0].delivery, "3");
+  }
+});
+
+test("F11 同合同另有未分配票面时保留已知实票小计和两张票的原始行", () => {
+  const data = deliveryIdentityFixture();
+  const next = apply(data, saveActualInvoice(data, invoiceFactsFromRows(data), actual({
+    agreementId: id.agreement("agr1"), invoiceNo: "B-OTHER", lines: [invoiceLine({ materialId: id.material("mat1"), quantity: "2" })],
+  }))).data;
+  const groups = buildQuantityComparison(next, selection({ projectId: "proj1", packageId: "pkg1" }));
+  assert.deepEqual(groups.map(group => [group.delivery, group.invoice, group.difference]), [["3", "1", null], [null, null, null]]);
+  const invoices = groups.flatMap(group => group.lines.filter(line => line.side === "invoice"));
+  assert.deepEqual(invoices.map(line => line.lineId), next.actual_invoice_lines.map(line => line.id));
+  assert.match(invoices[1].reason, /未分配/);
+});
+
+test("F12 仅有蓝票票头时保留原单，按截至日阻止误报完整零，不伪造票面或分配", () => {
+  const data = contractOnlyInvoice(), header = data.actual_invoices[0];
+  data.actual_invoice_lines = [];
+  header.values.package = "pkg1";
+  assert.throws(() => invoiceFactsFromRows(data), { code: "invoice_lines_empty" });
+  const scope = selection({ projectId: "proj1", agreementId: "agr1", packageId: "pkg1", materialId: "mat1" });
+  const before = buildQuantityComparison(data, { ...scope, asOf: "2026-01-14" });
+  assert.deepEqual(before.map(item => item.difference), ["3"]);
+  const all = buildQuantityComparison(data, selection());
+  assert.equal(all.find(item => item.packageId === "pkg2").difference, "7");
+  const affected = all.filter(item => item.packageId === "pkg1");
+  assert.deepEqual(buildQuantityComparison(data, { ...scope, asOf: "2026-01-15" }), affected);
+  assert.deepEqual(affected.map(item => [item.delivery, item.invoice, item.difference]), [["3", null, null], [null, null, null]]);
+  assert.match(affected[0].reasons.join(" "), /票面行缺失/);
+  const [part] = affected[1].lines;
+  assert.equal(affected[1].materialId, null);
+  assert.equal(affected[1].unit, null);
+  assert.match(part.kind, /蓝票.*票头/);
+  assert.match(part.reason, /票面行缺失/);
+  assert.deepEqual([part.documentId, part.number, part.date], [header.id, header.values.invoice_no, header.values.date]);
+  assert.deepEqual([part.lineId, part.shareId, part.original, part.effect, part.quantity, part.unit], ["", null, null, null, null, null]);
+  assert.ok(part.sources.some(ref => ref.entity === "actual_invoices" && ref.id === header.id && ref.digest === header.digest));
+  assert.ok(!part.sources.some(ref => ["actual_invoice_lines", "invoice_allocations", "materials"].includes(ref.entity)));
+  header.values.date = null;
+  assert.match(buildQuantityComparison(data, scope)[1].lines[0].reason, /日期/);
+  header.values.date = "2026-01-15";
+  data.packages[0].values.project = "proj2";
+  assert.deepEqual(buildQuantityComparison(data, scope).map(item => item.difference), [null, null]);
+});
+
+test("F12 无票面时仅按原始合同或包件和币种提示交集，不按同号猜关联", () => {
+  const data = contractOnlyInvoice();
+  data.actual_invoice_lines = [];
+  const header = data.actual_invoices[0];
+  data.agreements.push(row("agr2", { ...data.agreements[0].values }));
+  for (const [patch, pendingPackages] of [
+    [{}, ["pkg1", "pkg2"]], [{ package: "pkg2" }, ["pkg2"]], [{ agreement: null, package: "pkg1" }, ["pkg1"]],
+    [{ agreement: "agr2" }, []], [{ agreement: null }, []], [{ currency: "USD" }, []],
+  ]) {
+    const copy = structuredClone(data);
+    Object.assign(copy.actual_invoices[0].values, patch);
+    for (const [packageId, quantity] of [["pkg1", "3"], ["pkg2", "7"]]) {
+      const groups = buildQuantityComparison(copy, selection({ packageId, materialId: "mat1" }));
+      assert.deepEqual(groups.map(item => item.difference), pendingPackages.includes(packageId) ? [null, null] : [quantity], JSON.stringify(patch));
+    }
+  }
+  assert.deepEqual(buildQuantityComparison(data, selection({ materialId: "other" })), []);
+  const unfiltered = buildQuantityComparison(data, selection());
+  assert.equal(unfiltered.flatMap(item => item.lines).filter(part => part.documentId === header.id).length, 1);
+});
+
+test("F12 仅有红票票头不假定红冲或折让，保留已确认蓝票和交付小计", () => {
+  const data = deliveryIdentityFixture(), blue = data.actual_invoices[0];
+  data.actual_invoices.push(row("red_only", { ...blue.values, invoice_no: "R-1", date: "2026-01-20",
+    direction: "red", agreement: "agr1", package: "pkg1", original_invoice: blue.id }));
+  assert.throws(() => invoiceFactsFromRows(data), { code: "invoice_lines_empty" });
+  const scope = selection({ packageId: "pkg1", materialId: "mat1" });
+  assert.equal(buildQuantityComparison(data, { ...scope, asOf: "2026-01-19" })[0].difference, "2");
+  const groups = buildQuantityComparison(data, scope);
+  assert.deepEqual(groups.map(item => [item.delivery, item.invoice, item.difference]), [["3", "1", null], [null, null, null]]);
+  const [part] = groups[1].lines;
+  assert.match(part.kind, /红票.*票头/);
+  assert.deepEqual([part.documentId, part.effect, part.quantity, part.shareId], ["red_only", null, null, null]);
+  assert.deepEqual(part.sources.filter(ref => ref.entity === "actual_invoices").map(ref => ref.id).sort(), [blue.id, "red_only"].sort());
+  assert.ok(!part.sources.some(ref => ref.entity === "actual_invoice_lines" || ref.entity === "invoice_allocations"));
+});
+
+test("F12 同号异代码实票按各自原单追溯，已有孤立分配时不另造票头明细", () => {
+  const data = deliveryIdentityFixture(), [first] = data.actual_invoices;
+  data.actual_invoice_lines = [];
+  data.actual_invoices.push(row("another", { ...first.values, agreement: "agr1", package: "pkg1", invoice_code: "B-2" }));
+  const groups = buildQuantityComparison(data, selection({ packageId: "pkg1", materialId: "mat1" }));
+  const parts = groups.flatMap(group => group.lines).filter(part => part.side === "invoice");
+  assert.equal(parts.length, 2);
+  const [orphan, header] = [first.id, "another"].map(id => parts.find(part => part.documentId === id));
+  assert.equal(orphan.shareId, data.invoice_allocations[0].id);
+  assert.equal(header.shareId, null);
+  assert.equal(header.number, orphan.number);
+  assert.match(header.kind, /票头.*B-2/);
+  assert.ok(parts.every(item => !item.reason.includes("票据身份重复")));
+});
+
+function addBareRed(data, blue, key = "bare_red", extra = {}) {
+  data.actual_invoices.push(row(key, { ...blue.values, invoice_no: "R-" + key, date: "2026-01-20",
+    direction: "red", agreement: null, package: null, original_invoice: blue.id, ...extra }));
+}
+
+test("F13 仅存红票头按原蓝 ID 影响实际归属，跨日、筛选仍保留两侧已知小计", () => {
+  const data = deliveryIdentityFixture(), [blue] = data.actual_invoices;
+  // 原蓝头没有合同或包件，实际分配和申请来源给出了原蓝所属范围。
+  assert.equal(blue.values.package, null);
+  assert.equal(blue.values.agreement, null);
+  addBareRed(data, blue);
+  assert.throws(() => invoiceFactsFromRows(data), { code: "invoice_lines_empty" });
+  const scope = selection({ projectId: "proj1", agreementId: "agr1", packageId: "pkg1", materialId: "mat1" });
+  assert.equal(buildQuantityComparison(data, { ...scope, asOf: "2026-01-19" })[0].difference, "2");
+  const all = buildQuantityComparison(data, selection());
+  const known = all.find(item => item.packageId === "pkg1"), pending = all.find(item => !item.packageId);
+  assert.deepEqual([known.delivery, known.invoice, known.difference], ["3", "1", null]);
+  assert.match(known.reasons.join(" "), /红票.*票面行缺失/);
+  assert.equal(all.find(item => item.packageId === "pkg2").difference, "7");
+  assert.deepEqual(buildQuantityComparison(data, { ...scope, asOf: "2026-01-20" }), [known, pending]);
+  assert.deepEqual([pending.projectId, pending.packageId, pending.agreementId, pending.materialId, pending.unit], [null, null, null, null, null]);
+  const [part] = pending.lines;
+  assert.deepEqual([part.documentId, part.lineId, part.shareId, part.quantity, part.effect], ["bare_red", "", null, null, null]);
+  assert.deepEqual(part.sources.map(ref => ref.id).sort(), ["bare_red", blue.id].sort());
+  assert.deepEqual(buildQuantityComparison(data, { ...scope, packageId: "pkg2" }).map(item => item.difference), ["7"]);
+  data.actual_invoices[1].values.date = null;
+  const undated = buildQuantityComparison(data, scope);
+  assert.equal(undated[0].difference, null);
+  assert.match(undated[1].lines[0].reason, /日期/);
+});
+
+test("F13 无分配或原蓝也仅有票头时仍可查红票，不得跟随单据顺序或连环引用猜测", () => {
+  const data = contractOnlyInvoice(), [blue] = data.actual_invoices;
+  blue.values.package = "pkg1";
+  addBareRed(data, blue);
+  data.actual_invoices.reverse();
+  addBareRed(data, data.actual_invoices[0], "indirect");
+  const scope = selection({ projectId: "proj1", agreementId: "agr1", packageId: "pkg1", materialId: "mat1" });
+  for (const lines of [data.actual_invoice_lines, []]) {
+    const groups = buildQuantityComparison({ ...data, actual_invoice_lines: lines }, scope);
+    const parts = groups.flatMap(item => item.lines.filter(part => part.side === "invoice"));
+    assert.deepEqual(parts.map(part => part.documentId).sort(), [blue.id, "bare_red"].sort());
+    assert.ok(groups.every(item => item.difference === null));
+    assert.deepEqual(buildQuantityComparison({ ...data, actual_invoice_lines: lines }, { ...scope, packageId: "pkg2", projectId: "proj2" })
+      .map(item => item.difference), ["7"]);
+  }
+});
+
+test("F13 同号异码不同原蓝分别核实，多张缺项红票不能随其他原蓝进入所选范围", () => {
+  const data = deliveryIdentityFixture(), [first] = data.actual_invoices;
+  const second = row("second_blue", { ...first.values, invoice_code: "other", package: "pkg2", agreement: "agr1" });
+  data.actual_invoices.push(second);
+  addSecondPackageFace(data, second, 1);
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  addBareRed(data, second, "second_red");
+  const scope = selection({ projectId: "proj1", agreementId: "agr1", materialId: "mat1" });
+  assert.deepEqual(buildQuantityComparison(data, { ...scope, packageId: "pkg1" }).map(item => item.difference), ["2"]);
+  addBareRed(data, first, "first_red");
+  addBareRed(data, first, "broken", { original_invoice: "missing" });
+  for (const [packageId, expected] of [["pkg1", "first_red"], ["pkg2", "second_red"]]) {
+    const groups = buildQuantityComparison(data, { ...scope, packageId });
+    assert.deepEqual(groups.map(item => item.difference), [null, null]);
+    const pending = groups.flatMap(group => group.lines.filter(part => part.kind.includes("红票")));
+    assert.deepEqual(pending.map(part => part.documentId), [expected]);
+  }
+});
+
+test("F13 仅原蓝为依据时按截至日核实来源，不跨币种或无关包件", () => {
+  const data = deliveryIdentityFixture(), [blue] = data.actual_invoices;
+  const scope = selection({ packageId: "pkg1", materialId: "mat1" });
+  addBareRed(data, blue, "red", { date: "2026-01-14" });
+  assert.deepEqual(buildQuantityComparison(data, { ...scope, asOf: "2026-01-14" }).map(item => item.difference), ["3"]);
+  assert.deepEqual(buildQuantityComparison(data, { ...scope, asOf: "2026-01-15" }).map(item => item.difference), [null, null]);
+  for (const patch of [{ currency: "USD" }, { original_invoice: null }, { package: "pkg2" }, { agreement: "other" }]) {
+    const copy = structuredClone(data);
+    Object.assign(copy.actual_invoices[1].values, patch);
+    assert.deepEqual(buildQuantityComparison(copy, scope).map(item => item.difference), ["2"], JSON.stringify(patch));
+  }
+});
+
+function addSecondPackageFace(data, blue, order) {
+  data.actual_invoice_lines.push(row("face2", { ...data.actual_invoice_lines[0].values, invoice: blue.id, order, material: "mat1" }));
+  data.invoice_allocations.push(row("share2", { ...data.invoice_allocations[0].values, invoice: blue.id, actual_line: "face2",
+    owner_kind: "obligation", obligation: "obl2", package: "pkg2", application_source: null }));
+}
+
+test("F13 原蓝分两包件时分别保留实票小计，缺行红票只单列一次", () => {
+  const data = deliveryIdentityFixture(), [blue] = data.actual_invoices;
+  addSecondPackageFace(data, blue, 2);
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  addBareRed(data, blue);
+  const groups = buildQuantityComparison(data, selection());
+  assert.deepEqual(groups.map(group => [group.delivery, group.invoice, group.difference]), [["3", "1", null], ["7", "1", null], [null, null, null]]);
+  assert.equal(groups.flatMap(group => group.lines).filter(part => part.documentId === "bare_red").length, 1);
+  for (const entry of groups.slice(0, 2))
+    assert.deepEqual(buildQuantityComparison(data, selection({ packageId: entry.packageId })), [entry, groups[2]]);
+});
+
+function addUnassignedReturn(data, blue, extra = {}) {
+  addBareRed(data, blue, "return");
+  data.actual_invoice_lines.push(row("return_face", { ...data.actual_invoice_lines[0].values, invoice: "return",
+    red_kind: "physicalReturn", material: "mat1", quantity: "-0.5", net_amount: "-500", gross_amount: "-500", ...extra }));
+}
+
+test("F14 未分配数量红冲只追溯直接原蓝，保留原行与已知小计，按日期、单位和范围隔离", () => {
+  const data = deliveryIdentityFixture(), [blue] = data.actual_invoices;
+  addUnassignedReturn(data, blue);
+  const scope = selection({ projectId: "proj1", agreementId: "agr1", packageId: "pkg1", materialId: "mat1" });
+  for (const fields of [{}, { agreement: "agr1", package: "pkg1" }]) {
+    Object.assign(blue.values, fields);
+    assert.doesNotThrow(() => invoiceFactsFromRows(data));
+    assert.deepEqual(buildQuantityComparison(data, { ...scope, asOf: "2026-01-19" }).map(item => item.difference), ["2"]);
+    const groups = buildQuantityComparison(data, selection());
+    const known = groups.find(item => item.packageId === "pkg1"), pending = groups.find(item => !item.packageId);
+    assert.deepEqual([known.delivery, known.invoice, known.difference], ["3", "1", null]);
+    assert.match(known.reasons.join(" "), /红票.*未分配/);
+    assert.doesNotMatch(known.reasons.join(" "), /票面行缺失/);
+    assert.deepEqual(buildQuantityComparison(data, { ...scope, asOf: "2026-01-20" }), [known, pending]);
+    assert.deepEqual([pending.projectId, pending.agreementId, pending.materialId, pending.unit, pending.invoice], [null, null, "mat1", "件", null]);
+    const [part] = pending.lines;
+    assert.deepEqual([part.lineId, part.shareId, part.original, part.effect, part.quantity], ["return_face", null, "-0.5", "-0.5", "-0.5"]);
+    assert.deepEqual(part.sources.map(ref => ref.id).sort(), [blue.id, "return", "return_face", "mat1"].sort());
+    assert.deepEqual(buildQuantityComparison(data, { ...scope, packageId: "pkg2" }).map(item => item.difference), ["7"]);
+  }
+  const unknownUnit = structuredClone(data);
+  unknownUnit.actual_invoice_lines.at(-1).values.face_unit = null;
+  assert.doesNotThrow(() => invoiceFactsFromRows(unknownUnit));
+  const [blocked, pending] = buildQuantityComparison(unknownUnit, scope);
+  assert.equal(blocked.difference, null);
+  assert.match(pending.lines[0].reason, /票面缺单位/);
+  for (const [table, patch] of [["actual_invoice_lines", { face_unit: "箱" }], ["actual_invoices", { currency: "USD" }],
+    ["actual_invoices", { original_invoice: "absent" }], ["actual_invoice_lines", { red_kind: "priceDiscount" }]]) {
+    const copy = structuredClone(data);
+    Object.assign(copy[table].at(-1).values, patch);
+    if (patch.red_kind) assert.doesNotThrow(() => invoiceFactsFromRows(copy));
+    assert.deepEqual(buildQuantityComparison(copy, scope).map(item => item.difference), ["2"], JSON.stringify(patch));
+  }
+});
+
+test("F14 原蓝跨包件时只单列红票余量一次，已分配数量仍计入，全部分配后恢复相减", () => {
+  const data = deliveryIdentityFixture(), [blue] = data.actual_invoices;
+  addSecondPackageFace(data, blue, 2);
+  addUnassignedReturn(data, blue);
+  data.invoice_allocations.push(row("partial", { ...data.invoice_allocations[0].values, invoice: "return", actual_line: "return_face",
+    original_blue_allocation: data.invoice_allocations[0].id, owner_kind: "obligation", obligation: "obl1", application_source: null,
+    quantity: "-0.2", net_amount: "-200", gross_amount: "-200" }));
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  const all = buildQuantityComparison(data, selection());
+  assert.deepEqual(all.map(group => [group.delivery, group.invoice, group.difference]), [["3", "0.8", null], ["7", "1", null], [null, null, null]]);
+  const [remaining] = all[2].lines;
+  assert.deepEqual([remaining.shareId, remaining.effect, remaining.quantity], [null, "-0.5", "-0.3"]);
+  for (const entry of all.slice(0, 2)) {
+    const scoped = buildQuantityComparison(data, selection({ packageId: entry.packageId }));
+    assert.deepEqual(scoped.map(group => group.invoice), [entry.invoice, null]);
+    assert.equal(scoped[1].lines[0].quantity, "-0.3");
+  }
+  Object.assign(data.invoice_allocations.at(-1).values, { quantity: "-0.5", net_amount: "-500", gross_amount: "-500" });
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  assert.deepEqual(buildQuantityComparison(data, selection()).map(group => group.difference), ["2.5", "6"]);
+});
+
+test("F14 同一原蓝多物料和缺行红票并存时逐组说明原因，不串入无关票面", () => {
+  const data = deliveryIdentityFixture(), [blue] = data.actual_invoices;
+  addSecondPackageFace(data, blue, 2);
+  data.materials.push(row("mat2", { code: "A", name: "配件", unit: "件" }));
+  for (const table of ["obligations", "delivery_lines", "actual_invoice_lines"]) data[table].at(-1).values.material = "mat2";
+  addUnassignedReturn(data, blue);
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  const scope = selection({ packageId: "pkg2" });
+  assert.deepEqual(buildQuantityComparison(data, scope).map(group => group.difference), ["6"]);
+  addBareRed(data, blue);
+  const [first, second] = buildQuantityComparison(data, selection());
+  assert.match(first.reasons.join(" "), /红票.*未分配/);
+  assert.match(first.reasons.join(" "), /红票.*票面行缺失/);
+  assert.match(second.reasons.join(" "), /红票.*票面行缺失/);
+  assert.doesNotMatch(second.reasons.join(" "), /未分配/);
+  assert.deepEqual(buildQuantityComparison(data, scope).flatMap(group => group.lines)
+    .filter(part => part.side === "invoice").map(part => part.documentId), [blue.id, "bare_red"]);
+});
+
+test("F14 同号异码原蓝按 ID 隔离，折让无数量影响，缺单位物料的红冲与仅票头分列", () => {
+  const data = deliveryIdentityFixture(), [first] = data.actual_invoices;
+  const second = row("second", { ...first.values, invoice_code: "other" });
+  data.actual_invoices.push(second);
+  addSecondPackageFace(data, second, 1);
+  addUnassignedReturn(data, first, { red_kind: "priceDiscount" });
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  const one = selection({ packageId: "pkg1", materialId: "mat1" });
+  const two = selection({ packageId: "pkg2", materialId: "mat1" });
+  assert.deepEqual(buildQuantityComparison(data, one).map(item => item.difference), ["2"]);
+  Object.assign(data.actual_invoice_lines.at(-1).values, { red_kind: "physicalReturn", material: null, face_unit: null });
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  addBareRed(data, first);
+  assert.deepEqual(buildQuantityComparison(data, two).map(item => item.difference), ["6"]);
+  const [known, face, header] = buildQuantityComparison(data, one);
+  assert.deepEqual([known.delivery, known.invoice, known.difference], ["3", "1", null]);
+  assert.match(known.reasons.join(" "), /红票.*未分配/);
+  assert.match(known.reasons.join(" "), /红票.*票面行缺失/);
+  assert.deepEqual(face.lines.map(part => part.lineId), ["return_face"]);
+  assert.deepEqual(header.lines.map(part => part.documentId), ["bare_red"]);
+});
+
+test("F15 未分类红票保留票面原值，不从符号、零值或原蓝所属范围推断数量效果", () => {
+  for (const scoped of [false, true]) for (const quantity of ["-0.5", "0.5", "0", null]) {
+    const data = deliveryIdentityFixture(), [blue] = data.actual_invoices;
+    if (scoped) Object.assign(blue.values, { package: "pkg1", agreement: "agr1" });
+    addUnassignedReturn(data, blue, { red_kind: null, quantity });
+    if (quantity !== null) assert.doesNotThrow(() => invoiceFactsFromRows(data));
+    const scope = selection({ projectId: "proj1", agreementId: "agr1", packageId: "pkg1", materialId: "mat1" });
+    assert.deepEqual(buildQuantityComparison(data, { ...scope, asOf: "2026-01-19" }).map(item => item.difference), ["2"]);
+    const [known, other, pending] = buildQuantityComparison(data, selection());
+    assert.deepEqual([known.delivery, known.invoice, known.difference, other.difference], ["3", "1", null, "7"]);
+    assert.deepEqual(buildQuantityComparison(data, { ...scope, asOf: "2026-01-20" }), [known, pending]);
+    assert.deepEqual([pending.projectId, pending.agreementId, pending.packageId, pending.invoice], [null, null, null, null]);
+    const [part] = pending.lines;
+    assert.deepEqual([part.original, part.effect, part.quantity, part.shareId], [quantity, null, null, null]);
+    assert.deepEqual(part.sources.map(ref => ref.id).sort(), [blue.id, "return", "return_face", "mat1"].sort());
+    for (const text of [known.reasons.join(" "), part.reason, part.kind]) {
+      assert.match(text, /红票.*未分类/);
+      assert.doesNotMatch(text, /数量红冲|折让|票面行缺失/);
+    }
+  }
+});
+
+test("F15 仅原蓝可追溯的数量红冲缺量、零量或方向异常时保留待核对，与折让的明确零效果区分", () => {
+  const scope = selection({ packageId: "pkg1" });
+  for (const quantity of [null, "0", "0.5"]) {
+    const data = deliveryIdentityFixture(), [blue] = data.actual_invoices;
+    addUnassignedReturn(data, blue, { quantity });
+    if (quantity !== null) assert.doesNotThrow(() => invoiceFactsFromRows(data));
+    const [known, pending] = buildQuantityComparison(data, scope);
+    assert.deepEqual([known.delivery, known.invoice, known.difference], ["3", "1", null]);
+    assert.match(known.reasons.join(" "), /红票.*数量/);
+    assert.doesNotMatch(known.reasons.join(" "), /未分类|票面行缺失/);
+    assert.match(pending.lines[0].reason, quantity === "0.5" ? /数量方向/ : /无可核对数量/);
+    data.actual_invoice_lines.at(-1).values.red_kind = "priceDiscount";
+    assert.deepEqual(buildQuantityComparison(data, scope).map(item => item.difference), ["2"]);
+  }
+});
+
+test("F15 同一原蓝挂有多种红票时逐项说明依据，未分类票面不随同号异码原蓝或其他物料进入筛选", () => {
+  const data = deliveryIdentityFixture(), [first] = data.actual_invoices;
+  const second = row("second", { ...first.values, invoice_code: "other" });
+  data.actual_invoices.push(second);
+  addSecondPackageFace(data, second, 1);
+  addUnassignedReturn(data, first);
+  data.actual_invoice_lines.push(row("unclassified", { ...data.actual_invoice_lines.at(-1).values, order: 2, red_kind: null }),
+    row("discount", { ...data.actual_invoice_lines.at(-1).values, order: 3, red_kind: "priceDiscount" }));
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  const one = selection({ packageId: "pkg1" }), two = selection({ packageId: "pkg2" });
+  assert.deepEqual(buildQuantityComparison(data, two).map(item => item.difference), ["6"]);
+  addBareRed(data, first);
+  const [known, physical, unclassified, header] = buildQuantityComparison(data, one);
+  for (const pattern of [/红票.*未分类/, /红票.*未分配/, /红票.*票面行缺失/])
+    assert.ok(known.reasons.some(reason => pattern.test(reason)));
+  assert.deepEqual([physical, unclassified, header].map(group => group.lines.map(part => part.lineId)), [["return_face"], ["unclassified"], [""]]);
+  data.materials.push(row("mat2", { ...data.materials[0].values }));
+  data.actual_invoice_lines.find(row => row.id === "unclassified").values.material = "mat2";
+  const remaining = buildQuantityComparison(data, one);
+  assert.doesNotMatch(remaining[0].reasons.join(" "), /未分类/);
+  assert.ok(!remaining.flatMap(group => group.lines).some(part => part.lineId === "unclassified"));
 });

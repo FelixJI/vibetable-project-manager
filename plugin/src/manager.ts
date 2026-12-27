@@ -1613,6 +1613,7 @@ export function startManager(api: SurfaceCapabilities, report: (message: string,
             if (!current || !overview.canLocateDocument(match, origin))
               throw new Error("查单结果已失效，本次未打开。");
             documentLookup(current).verify(match);
+            overview.verifyQuantitySources(origin, current);
           };
           if (target === "delivery") {
             await delivery.load(true);

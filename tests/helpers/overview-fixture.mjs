@@ -345,3 +345,22 @@ export async function mount(host, extra = {}) {
       await act(() => transaction.after(host.apply(transaction.plan)));
     } };
 }
+
+/** 直接确认包件物料，实交 3、申请 1、实票 1，申请头未填项目。 */
+export function quantityFixture() {
+  const data = base();
+  data.package_materials = [];
+  Object.assign(data.obligations[0].values, { confirmed: "1", draft_source: null });
+  data.delivery_lines[2].values.quantity = "3.000";
+  data.delivery_sources.push(row("ds", { owner_line: "l_dlv1_1", order: 1, obligation: "obl1", quantity: "3.000" }));
+  Object.assign(data.invoice_requests[0].values, { status: "confirmed", project: null });
+  const amounts = { quantity: "1.000", net_amount: "1000", tax_amount: "0", gross_amount: "1000" };
+  const owner = { project: "proj1", package: "pkg1", agreement: "agr1", obligation: "obl1" };
+  Object.assign(data.invoice_request_lines[0].values, amounts, { unit_price: "10", tax_rate: "0" });
+  data.invoice_request_sources = [row("rs", { ...amounts, ...owner, request_line: "rl1", application_line: null, source_kind: "obligation" })];
+  data.actual_invoices = [row("bill", { direction: "blue", invoice_no: "DLV-1", invoice_code: "蓝", date: "2026-02-10",
+    currency: "CNY", sign_convention: "magnitude", agreement: "agr1", package: "pkg1" })];
+  data.actual_invoice_lines = [row("face", { ...amounts, invoice: "bill", order: 1, material: "mat1", face_name: "配件", face_unit: "件" })];
+  data.invoice_allocations = [row("share", { ...amounts, ...owner, invoice: "bill", actual_line: "face", owner_kind: "requestSource", application_source: "rs" })];
+  return data;
+}

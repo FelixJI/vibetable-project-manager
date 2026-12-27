@@ -383,10 +383,7 @@ export function validateDeliveryFacts(facts: DeliveryFacts, references: Delivery
     if (!line) throw new DomainError("delivery_reference_broken", `来源 ${source.id} 引用不存在的行：${source.ownerLineId}`);
     if (sources.has(source.id)) throw new DomainError("delivery_source_duplicate", `来源 ID 重复：${source.id}`);
     sources.set(source.id, source);
-    positiveQuantity(source.quantity);
-    requireRef(refs.obligations, source.obligationId, "确认来源（义务）");
-    if (source.planItemId !== null) requireRef(refs.planItems, source.planItemId, "计划项");
-    if (source.columnBatchId !== null) requireRef(refs.columnBatches, source.columnBatchId, "列批");
+    validateSourceReferences(source, refs);
   }
   const sourcesByLine = groupByOrder(facts.sources, source => source.ownerLineId);
   for (const line of facts.lines) {
@@ -402,8 +399,7 @@ export function validateDeliveryFacts(facts: DeliveryFacts, references: Delivery
       tax += amountMinor(source.taxAmount, line.currency);
       gross += amountMinor(source.grossAmount, line.currency);
     }
-    if (quantity > qtyAtBase(line.quantity))
-      throw new DomainError("delivery_line_over_allocated", `行 ${line.id} 来源数量之和超过行数量；残余必须显式保留为未分配`);
+    assertSourceQuantityLimit(line, quantity);
     if (line.netAmount !== null && (net > parseAmountMinor(line.netAmount, line.currency) || tax > parseAmountMinor(line.taxAmount!, line.currency) || gross > parseAmountMinor(line.grossAmount!, line.currency)))
       throw new DomainError("delivery_line_over_allocated", `行 ${line.id} 来源金额之和超过行金额；不能按来源重定价放大`);
     if (line.netAmount !== null && net + tax !== gross)
@@ -413,8 +409,21 @@ export function validateDeliveryFacts(facts: DeliveryFacts, references: Delivery
     for (const [position, source] of own.entries()) for (const key of ["netAmount", "taxAmount", "grossAmount"] as const)
       if (source[key] !== allocated.sources[position]![key]) throw new DomainError("delivery_source_amount_mismatch", "来源金额未从真实行金额按数量守恒分配，请核对原生录入事实");
   }
-  validateSourceRoles(facts, documents, lines, sources, refs);
+  const checkRole = sourceRoleValidator(facts, documents, lines, sources, refs);
+  for (const source of facts.sources) checkRole(source);
   validateSalesReturnLinks(facts, documents, lines);
+}
+
+function validateSourceReferences(source: DeliverySource, refs: IndexedReferences): void {
+  positiveQuantity(source.quantity);
+  requireRef(refs.obligations, source.obligationId, "确认来源（义务）");
+  if (source.planItemId !== null) requireRef(refs.planItems, source.planItemId, "计划项");
+  if (source.columnBatchId !== null) requireRef(refs.columnBatches, source.columnBatchId, "列批");
+}
+
+function assertSourceQuantityLimit(line: DeliveryLine, quantity: bigint) {
+  if (quantity > qtyAtBase(line.quantity))
+    throw new DomainError("delivery_line_over_allocated", `行 ${line.id} 来源数量之和超过行数量；残余必须显式保留为未分配`);
 }
 
 /** 来源身份核验：义务与行同物料同单位、计划项属同一义务、列批属义务包件；B 箱不能用 A 件义务消耗 A 额度。 */
@@ -440,9 +449,9 @@ function checkSourceIdentity(source: DeliverySource, line: DeliveryLine, refs: I
   }
 }
 
-function validateSourceRoles(facts: DeliveryFacts, documents: Map<string, DeliveryDocument>, lines: Map<string, DeliveryLine>, sources: Map<string, DeliverySource>, refs: IndexedReferences): void {
-  let executed: ReturnType<typeof executedBySource> | undefined;
-  for (const source of facts.sources) {
+function sourceRoleValidator(facts: DeliveryFacts, documents: Map<string, DeliveryDocument>, lines: Map<string, DeliveryLine>, sources: Map<string, DeliverySource>, refs: IndexedReferences,
+  executed?: ReturnType<typeof executedBySource>) {
+  return (source: DeliverySource) => {
     const line = lines.get(source.ownerLineId)!;
     const document = documents.get(line.documentId)!;
     checkSourceIdentity(source, line, refs);
@@ -485,7 +494,94 @@ function validateSourceRoles(facts: DeliveryFacts, documents: Map<string, Delive
     }
     if (isInstructionPhase(document.phase) && source.transferredFrom === null && source.instructionSourceId !== null)
       throw new DomainError("delivery_source_role", "指令来源只能来自计划/义务，不能承接其他指令");
+  };
+}
+
+/** 按截至日已截取的来源链做局部诊断。只返回原因，不能将缺项的快照作为有效事实发布。 */
+export function deliveryInstructionIssues(facts: DeliveryFacts, references: DeliveryReferenceIndex, dangling: ReadonlySet<string>) {
+  const documents = byId(facts.documents), lines = byId(facts.lines), sources = byId(facts.sources);
+  const refs = indexReferences(references);
+  const executed = executedBySource(facts);
+  const checkRole = sourceRoleValidator(facts, documents, lines, sources, refs, executed);
+  const dependents = groupBy(facts.sources, source => source.instructionSourceId ?? source.transferredFrom);
+  const byLine = groupBy(facts.sources, source => source.ownerLineId);
+  const problems = new Map<DeliverySourceId, string>();
+  const checkedLines = new Map<LineId, string | null>();
+  function owner(source: DeliverySource) {
+    const line = lines.get(source.ownerLineId), document = line && documents.get(line.documentId);
+    if (!line || !document) throw new DomainError("delivery_reference_broken", "指令来源的原行或单据缺失或无效");
+    return { line, document };
   }
+  function instructionIssue(line: DeliveryLine, document: DeliveryDocument) {
+    if (!checkedLines.has(line.id)) {
+      try {
+        validateDeliveryDocument(document);
+        if (document.transferredTo && !documents.has(document.transferredTo))
+          throw new DomainError("delivery_reference_broken", "转移目标指令不存在");
+        positiveQuantity(line.quantity);
+        const total = (byLine.get(line.id) ?? []).reduce((sum, item) => sum + qtyAtBase(item.quantity), 0n);
+        assertSourceQuantityLimit(line, total);
+        checkedLines.set(line.id, null);
+      } catch (error) {
+        if (!(error instanceof DomainError)) throw error;
+        checkedLines.set(line.id, error.message);
+      }
+    }
+    return checkedLines.get(line.id);
+  }
+  for (const source of facts.sources) {
+    const parentId = source.instructionSourceId ?? source.transferredFrom;
+    if (dangling.has(source.id)) {
+      problems.set(source.id, "截至日无法核实指令或转移来源及其原行");
+      continue;
+    }
+    if (!parentId && !dependents.has(source.id)) continue;
+    try {
+      const { line, document } = owner(source);
+      const parent = parentId && sources.get(parentId);
+      const target = parent && owner(parent);
+      validateSourceReferences(source, refs);
+      checkRole(source);
+      if (isInstructionPhase(document.phase)) {
+        const problem = instructionIssue(line, document);
+        if (problem) { problems.set(source.id, problem); continue; }
+        // 历史指令即使后来关闭或转移，已确认执行量仍不能超过原承接量。
+        instructionRemaining(source, executed(source.id));
+      }
+      if (source.instructionSourceId && target && (!target.line.projectId || line.projectId !== target.line.projectId))
+        problems.set(source.id, "实际交付与原指令的项目快照不一致");
+      if (source.transferredFrom && target && target.document.transferredTo !== document.id)
+        problems.set(source.id, "原指令的转移目标与承接单据不一致");
+    } catch (error) {
+      if (!(error instanceof DomainError)) throw error;
+      problems.set(source.id, error.message);
+    }
+  }
+  // 根源异常仅向其承接者传播。每个来源至多入队一次，转移多次也不重复累计。
+  for (const [id, reason] of problems) for (const child of dependents.get(id) ?? [])
+    if (!problems.has(child.id)) problems.set(child.id, reason);
+  return problems;
+}
+
+type ReturnSnapshot = Readonly<Record<"materialId" | "unit" | "currency" | "projectId" | "packageId", string | null>>;
+
+export function assertSalesReturnScope(line: ReturnSnapshot, originalLine: ReturnSnapshot,
+  agreementId: string | null, originalAgreementId: string | null): void {
+  if (originalLine.materialId !== line.materialId || originalLine.unit !== line.unit || originalLine.currency !== line.currency)
+    throw new DomainError("delivery_return_incompatible", "退回行与原交付行的物料/单位/币种不一致");
+  // 退回沿原交付的项目/合同/单位快照：不随包件后来重绑漂移。
+  if (originalLine.projectId !== line.projectId)
+    throw new DomainError("delivery_return_incompatible", "退回行项目快照必须沿原交付行，不随包件重绑漂移");
+  if (originalLine.packageId !== line.packageId)
+    throw new DomainError("delivery_return_incompatible", "退回行与原交付行的包件不一致");
+  if (agreementId !== originalAgreementId)
+    throw new DomainError("delivery_return_incompatible", "退回单据与原交付单据的合同快照不一致");
+}
+
+/** 退回上限按原交付行核实，数量均为正幅值。 */
+export function assertSalesReturnTotal(originalId: string, originalQuantity: string, total: string): void {
+  if (qtyAtBase(total) > qtyAtBase(originalQuantity))
+    throw new DomainError("delivery_return_excess", `原交付行 ${originalId} 的退回总量超过原行数量；补发请另行登记正常交付`);
 }
 
 function validateSalesReturnLinks(facts: DeliveryFacts, documents: Map<string, DeliveryDocument>, lines: ReadonlyMap<string, DeliveryLine>): void {
@@ -513,15 +609,7 @@ function validateSalesReturnLinks(facts: DeliveryFacts, documents: Map<string, D
       throw new DomainError("delivery_return_original", "只能退回已确认交付单据中的行；草稿/指令行不能退回");
     if (originalLine.purpose !== "normal")
       throw new DomainError("delivery_return_original", "只能退回正常用途的交付行");
-    if (originalLine.materialId !== line.materialId || originalLine.unit !== line.unit || originalLine.currency !== line.currency)
-      throw new DomainError("delivery_return_incompatible", "退回行与原交付行的物料/单位/币种不一致");
-    // 退回沿原交付的项目/合同/单位快照：不随包件后来重绑漂移。
-    if (originalLine.projectId !== line.projectId)
-      throw new DomainError("delivery_return_incompatible", "退回行项目快照必须沿原交付行，不随包件重绑漂移");
-    if (originalLine.packageId !== line.packageId)
-      throw new DomainError("delivery_return_incompatible", "退回行与原交付行的包件不一致");
-    if (documents.get(line.documentId)!.agreementId !== originalDocument.agreementId)
-      throw new DomainError("delivery_return_incompatible", "退回单据与原交付单据的合同快照不一致");
+    assertSalesReturnScope(line, originalLine, documents.get(line.documentId)!.agreementId, originalDocument.agreementId);
     if (qtyAtBase(line.quantity) > qtyAtBase(originalLine.quantity)) throw new DomainError("delivery_return_excess", "退回数量超过原行数量");
     if (documents.get(line.documentId)?.phase === "delivery_confirmed") {
       const previous = returned.get(line.originalLineId) ?? "0";
@@ -530,8 +618,7 @@ function validateSalesReturnLinks(facts: DeliveryFacts, documents: Map<string, D
   }
   for (const [originalId, total] of returned) {
     const originalLine = lines.get(originalId)!;
-    if (qtyAtBase(total) > qtyAtBase(originalLine.quantity))
-      throw new DomainError("delivery_return_excess", `原交付行 ${originalId} 的退回总量超过原行数量；补发请另行登记正常交付`);
+    assertSalesReturnTotal(originalId, originalLine.quantity, total);
   }
 }
 
@@ -561,6 +648,12 @@ export interface InstructionSourceStatus {
   readonly netAmount: string | null;
 }
 
+function instructionRemaining(source: DeliverySource, used: bigint) {
+  const remaining = qtyAtBase(source.quantity) - used;
+  if (remaining < 0n) throw new DomainError("undertaking_overexecuted", `指令源 ${source.id} 执行超过承接量`);
+  return remaining;
+}
+
 /** 开放指令的每个来源及余量（Q−X，仅查询推导）。 */
 export function openInstructionSources(facts: DeliveryFacts): readonly InstructionSourceStatus[] {
   const result: InstructionSourceStatus[] = [];
@@ -573,8 +666,7 @@ export function openInstructionSources(facts: DeliveryFacts): readonly Instructi
     for (const line of lines.get(document.id) ?? []) {
       for (const source of sources.get(line.id) ?? []) {
         const used = executed(source.id);
-        const remaining = qtyAtBase(source.quantity) - used;
-        if (remaining < 0n) throw new DomainError("undertaking_overexecuted", `指令源 ${source.id} 执行超过承接量`);
+        const remaining = instructionRemaining(source, used);
         result.push({ source, documentId: document.id, lineId: line.id, acceptedQuantity: source.quantity,
           executedQuantity: formatQtyBase(used), remainingQuantity: formatQtyBase(remaining), netAmount: source.netAmount });
       }

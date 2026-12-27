@@ -9,9 +9,10 @@ import { MODEL_DECLARATION } from "../plugin/src/domain/binding.ts";
 import { FOLLOWUP_CATEGORY_LABELS, FOLLOWUP_MANUAL_CATEGORIES, FOLLOWUP_SOURCE_ENTITIES, followupReadEntities } from "../plugin/src/followup-writes.ts";
 import { describeCommitFailure, describeRefreshFailure } from "../plugin/src/commit-outcome.ts";
 import { OVERVIEW_COMPLETION_SECTION, OVERVIEW_DELIVERY_TREND_SECTION, OVERVIEW_INVOICE_TREND_SECTION, OVERVIEW_REQUEST_SECTION } from "../plugin/src/overview-metrics.ts";
-import { invoiceReadEntities } from "../plugin/src/invoice-writes.ts";
+import { deliveryFactsFromRows } from "../plugin/src/delivery-writes.ts";
+import { invoiceFactsFromRows, invoiceReadEntities } from "../plugin/src/invoice-writes.ts";
 
-import { base, withInvoicePlan, withAgreementIssues, store, mount, row, line, source, document, planItem, stageRow, modelEntities } from "./helpers/overview-fixture.mjs";
+import { base, quantityFixture, withInvoicePlan, withAgreementIssues, store, mount, row, line, source, document, planItem, stageRow, modelEntities } from "./helpers/overview-fixture.mjs";
 import { confirmSource } from "../plugin/src/planning-writes.ts";
 
 const issue = (shell, key) => shell.query(`#ov-issue-list li[data-case-key="${key}"]`);
@@ -2437,3 +2438,606 @@ test("待确认提醒可开案：总览显示完整未来交付单号并为两�
     assert.deepEqual(host.records.followup_cases.map(item => item.values.case_key), keys);
   } finally { shell.dom.window.close(); }
 });
+
+test("直接确认物料的双向追溯、日期切换与撤权均使用同一份授权快照", async t => {
+  const host = store(quantityFixture()), shell = await mount(host);
+  t.after(() => shell.dom.window.close());
+  await shell.open();
+  assert.equal(shell.snapshot()?.dataVersion, "read-1", shell.state("ov-feedback"));
+  const reads = host.reads.length;
+  await shell.change("ov-package", "pkg1");
+  await shell.change("ov-material", "mat1");
+  await shell.change("ov-period-start", "2026-03-01");
+  assert.equal(shell.metric("invoice.pendingQuantity", "件").querySelector(".ov-metric-number").textContent, "0");
+  await shell.click(shell.query("#ov-quantity > summary"));
+  const tr = () => shell.query('#ov-quantity-rows tr[data-package="pkg1"][data-material="mat1"]');
+  const values = () => ["delivery", "invoice", "difference", "direction", "unit"].map(key => tr().querySelector('[data-quantity="' + key + '"]').textContent);
+  assert.deepEqual(values(), ["3", "1", "2", "交付多", "件"]);
+  await shell.change("ov-as-of", "2026-02-09");
+  assert.deepEqual(values(), ["0", "0", "0", "相等", "件"]);
+  await shell.change("ov-as-of", "2026-02-10");
+  await shell.change("ov-quantity-search", "dlv-1");
+  assert.deepEqual(values(), ["3", "1", "2", "交付多", "件"]);
+  await shell.click(tr().querySelector("button"));
+  const buttons = shell.queryAll("#ov-quantity-lines [data-document-id]");
+  assert.deepEqual(buttons.map(button => button.dataset.documentId), ["dlv1", "bill"]);
+  for (const button of buttons) {
+    await shell.click(button);
+    assert.equal(shell.located.entry.document.id, button.dataset.documentId);
+    assert.equal(shell.canLocateDocument(shell.located.entry.document, button), true);
+  }
+  await shell.click(shell.query('#ov-quantity-lines [data-side="invoice"] [data-ov-action="source"]'));
+  for (const id of ["share", "rs", "face", "bill", "rl1", "r1"]) assert.equal(shell.query('#ov-trace-rows [data-id="' + id + '"]').dataset.revision, "1");
+  assert.equal(host.reads.length, reads);
+  host.options.deny.add("invoice_allocations");
+  await shell.click(shell.$("ov-refresh"));
+  for (const id of ["ov-quantity-rows", "ov-quantity-lines", "ov-trace-rows"]) assert.equal(shell.state(id), "");
+  assert.equal(shell.canLocateDocument(shell.located.entry.document, buttons[1]), false);
+  assert.equal(shell.pending, null);
+});
+
+test("其他统计因业务日期缺失拒绝时，只读核对保留本次授权的来源与已知小计", async t => {
+  const host = store(quantityFixture()), shell = await mount(host);
+  t.after(() => shell.dom.window.close());
+  await shell.open();
+  const original = shell.snapshot();
+  await shell.click(shell.query("#ov-quantity > summary"));
+  host.records.actual_invoices[0].values.date = null;
+  host.records.delivery_lines[2].values.quantity = "4";
+  host.records.delivery_sources[1].values.quantity = "4";
+  for (const entity of ["actual_invoices", "delivery_lines", "delivery_sources"]) host.options.revision.set(entity, 2);
+  await shell.click(shell.$("ov-refresh"));
+  assert.equal(shell.snapshot(), original);
+  assert.match(shell.state("ov-metrics-state"), /来源数据无法计算/);
+  assert.match(shell.state("ov-quantity-state"), /其他统计未通过校验/);
+  const value = key => shell.query('#ov-quantity-rows [data-quantity="' + key + '"]').textContent;
+  assert.deepEqual(["delivery", "invoice", "difference", "direction"].map(value), ["4", "未知", "未知", "待核对"]);
+  assert.match(shell.state("ov-quantity-rows"), /日期缺失/);
+  await shell.click(shell.query("#ov-quantity-rows button"));
+  const trace = () => shell.query('#ov-quantity-lines [data-side="invoice"] [data-ov-action="source"]');
+  await shell.click(trace());
+  assert.equal(shell.query('#ov-trace-rows [data-id="bill"]').dataset.revision, "2");
+  const old = trace();
+  host.options.deny.add("actual_invoices");
+  await shell.click(shell.$("ov-refresh"));
+  await shell.click(old);
+  assert.equal(shell.state("ov-quantity-rows"), "");
+  assert.equal(shell.state("ov-quantity-lines"), "");
+  assert.equal(shell.state("ov-trace-rows"), "");
+  assert.equal(shell.snapshot(), null);
+});
+
+test("组与来源独立分页，查询可达末页，窄屏标签与键盘回焦保留原行", async t => {
+  const data = scaled(156);
+  for (let n = 2; n <= 153; n++) {
+    const id = "another" + n;
+    data.delivery_documents.push(document(id, "delivery_confirmed", "SPLIT-" + n, "2026-02-10"));
+    data.delivery_lines.push(line(id, 1, "0.001", null));
+  }
+  const host = store(data), shell = await mount(host, { period: false });
+  t.after(() => shell.dom.window.close());
+  shell.$("ov-as-of").value = "2026-03-01";
+  await shell.open();
+  const reads = host.reads.length;
+  await shell.click(shell.query("#ov-quantity > summary"));
+  const page = shell.$("ov-quantity-pages");
+  assert.match(page.textContent, /1–150/);
+  await shell.click(page.querySelector("button:last-child"));
+  assert.match(page.textContent, /151–/);
+  assert.equal(shell.doc.activeElement, page.querySelector("button"));
+  await shell.change("ov-quantity-search", "物料156");
+  assert.equal(shell.queryAll("#ov-quantity-rows tr").length, 1);
+  assert.equal(shell.query("#ov-quantity-rows tr").dataset.package, "pkg156");
+  await shell.change("ov-quantity-search", "split-153");
+  const entry = shell.query("#ov-quantity-rows button");
+  assert.equal(shell.query('#ov-quantity-rows [data-quantity="delivery"]').textContent, "5.152");
+  await shell.click(entry);
+  assert.equal(shell.doc.activeElement, shell.$("ov-quantity-title"));
+  assert.match(shell.state("ov-quantity-line-pages"), /151–153/);
+  const last = shell.query('#ov-quantity-lines button[data-document-id="another153"]');
+  for (const region of shell.queryAll("#ov-quantity .table-scroll")) {
+    assert.equal(region.tabIndex, 0);
+    const headers = Array.from(region.querySelectorAll("th"), th => th.textContent);
+    assert.deepEqual(Array.from(region.querySelectorAll("tbody tr:first-child td"), td => td.dataset.label), headers);
+  }
+  await shell.click(last);
+  assert.equal(shell.located.entry.document.id, "another153");
+  await shell.click(shell.query("#ov-quantity-line-pages button"));
+  assert.equal(shell.canLocateDocument(shell.located.entry.document, last), false);
+  await shell.click(shell.$("ov-quantity-back"));
+  assert.equal(shell.doc.activeElement, entry);
+  assert.equal(host.reads.length, reads);
+  await shell.click(shell.$("ov-refresh"));
+  assert.equal(shell.query("#ov-quantity-rows button"), entry);
+  assert.equal(shell.pending, null);
+});
+
+test("首审 F1 F3 首次拒算仍按本次快照筛选包件与物料，追溯孤立交付行，撤权清空候选", async t => {
+  const data = quantityFixture();
+  data.delivery_lines[2].values.document = "missing";
+  const host = store(data), shell = await mount(host);
+  t.after(() => shell.dom.window.close());
+  await shell.open();
+  assert.equal(shell.snapshot(), null);
+  assert.ok(shell.$("ov-milestone-fields").disabled);
+  await shell.change("ov-as-of", "2026-03-31");
+  const expanded = new Promise(resolve => shell.$("ov-quantity").addEventListener("toggle", resolve, { once: true }));
+  await shell.click(shell.query("#ov-quantity > summary"));
+  await expanded;
+  assert.match(shell.state("ov-quantity-state"), /其他统计未通过校验/);
+  const reads = host.reads.length;
+  await shell.change("ov-search", "配件");
+  assert.deepEqual(Array.from(shell.$("ov-package").options, option => option.value), ["", "pkg1"]);
+  await shell.change("ov-search", "");
+  for (const [id, value] of [["project", "proj1"], ["agreement", "agr1"], ["package", "pkg1"], ["material", "mat1"]])
+    await shell.change("ov-" + id, value);
+  const values = key => shell.queryAll('#ov-quantity-rows [data-quantity="' + key + '"]').map(cell => cell.textContent);
+  assert.ok(values("invoice").includes("1"));
+  assert.ok(values("difference").every(text => text === "未知"));
+  const orphan = shell.queryAll("#ov-quantity-rows tr").find(row => row.textContent.includes("原单"));
+  assert.ok(orphan);
+  await shell.click(orphan.querySelector("button"));
+  const line = shell.query('#ov-quantity-lines [data-id="l_dlv1_1"]');
+  assert.ok(line);
+  assert.equal(line.querySelector("[data-document-id]"), null);
+  const trace = line.querySelector('[data-ov-action="source"]');
+  await shell.click(trace);
+  assert.equal(shell.query('#ov-trace-rows [data-id="l_dlv1_1"]').dataset.revision, "1");
+  assert.ok(shell.query('#ov-trace-rows [data-id="ds"]'));
+  assert.equal(host.reads.length, reads);
+  host.options.deny.add("delivery_lines");
+  await shell.click(shell.$("ov-refresh"));
+  await shell.click(trace);
+  assert.equal(shell.state("ov-trace-rows"), "");
+  assert.equal(shell.state("ov-quantity-rows"), "");
+  assert.equal(shell.$("ov-package").options.length, 1);
+  assert.equal(shell.$("ov-material").options.length, 1);
+  assert.equal(shell.pending, null);
+});
+
+test("首审 F3 冷读拒算后再读中断，清除本次核对候选和追踪，不显示旧原行", async t => {
+  const data = quantityFixture();
+  data.invoice_request_sources[0].values.obligation = null;
+  const host = store(data), shell = await mount(host);
+  t.after(() => shell.dom.window.close());
+  await shell.open();
+  await shell.change("ov-as-of", "2026-03-31");
+  await shell.change("ov-package", "pkg1");
+  const expanded = new Promise(resolve => shell.$("ov-quantity").addEventListener("toggle", resolve, { once: true }));
+  await shell.click(shell.query("#ov-quantity > summary"));
+  await expanded;
+  await shell.click(shell.query("#ov-quantity-rows button"));
+  const trace = shell.query('#ov-quantity-lines [data-side="invoice"] [data-ov-action="source"]');
+  await shell.click(trace);
+  assert.ok(shell.query('#ov-trace-rows [data-id="rs"]'));
+  host.options.versionError = "plugin_transport_failed";
+  await shell.click(shell.$("ov-refresh"));
+  await shell.click(trace);
+  assert.match(shell.state("ov-feedback"), /plugin_transport_failed/);
+  assert.equal(shell.$("ov-package").options.length, 1);
+  assert.equal(shell.state("ov-trace-rows"), "");
+  assert.equal(shell.state("ov-quantity-rows"), "");
+  assert.equal(shell.snapshot(), null);
+});
+
+test("首审 F2 F3 归属缺依据的最新读入独立于上次统计，修复后恢复", async t => {
+  const host = store(quantityFixture()), shell = await mount(host);
+  t.after(() => shell.dom.window.close());
+  await shell.open();
+  await shell.click(shell.query("#ov-quantity > summary"));
+  const original = shell.snapshot();
+  host.records.packages[0].values.name = "新版包件";
+  host.records.invoice_request_sources[0].values.obligation = null;
+  host.options.revision.set("packages", 2);
+  host.options.revision.set("invoice_request_sources", 2);
+  await shell.click(shell.$("ov-refresh"));
+  assert.equal(shell.snapshot(), original);
+  assert.match(shell.state("ov-package"), /新版包件/);
+  await shell.change("ov-package", "pkg1");
+  await shell.change("ov-material", "mat1");
+  assert.match(shell.state("ov-quantity-rows"), /待核对.*义务/);
+  await shell.click(shell.query("#ov-quantity-rows button"));
+  await shell.click(shell.query('#ov-quantity-lines [data-side="invoice"] [data-ov-action="source"]'));
+  assert.equal(shell.query('#ov-trace-rows [data-id="rs"]').dataset.revision, "2");
+  assert.equal(shell.query('#ov-trace-rows [data-id="pkg1"]').dataset.revision, "2");
+  host.records.invoice_request_sources[0].values.obligation = "obl1";
+  host.options.revision.set("invoice_request_sources", 3);
+  await shell.click(shell.$("ov-refresh"));
+  assert.equal(shell.$("ov-package").value, "pkg1");
+  assert.equal(shell.query('#ov-quantity-rows [data-quantity="difference"]').textContent, "2");
+  assert.equal(shell.state("ov-trace-rows"), "");
+  assert.equal(shell.pending, null);
+});
+
+for (const [problem, change, code, reason] of [
+  ["金额型来源承接数量", data => {
+    Object.assign(data.invoice_request_lines[0].values, { basis: "amount", quantity: "0" });
+    data.invoice_request_sources[0].values.quantity = "0";
+  }, "share_quantity_zero_required", /金额型申请/],
+  ["申请方向与蓝票冲突", data => { data.invoice_requests[0].values.direction = "red"; }, "red_request_source", /申请方向/],
+]) {
+  test("F4 首开拒算时保留原行和交付小计，冲突实票不参与相减 · " + problem, async t => {
+    const data = quantityFixture();
+    change(data);
+    assert.throws(() => invoiceFactsFromRows(data), { code });
+    if (code === "share_quantity_zero_required") assert.doesNotThrow(() => invoiceFactsFromRows({ ...data, invoice_allocations: [] }));
+    const host = store(data), shell = await mount(host);
+    t.after(() => shell.dom.window.close());
+    await shell.open();
+    assert.equal(shell.snapshot(), null);
+    await shell.change("ov-as-of", "2026-03-31");
+    await shell.change("ov-package", "pkg1");
+    const expanded = new Promise(resolve => shell.$("ov-quantity").addEventListener("toggle", resolve, { once: true }));
+    await shell.click(shell.query("#ov-quantity > summary"));
+    await expanded;
+    const cell = key => shell.query('#ov-quantity-rows [data-quantity="' + key + '"]').textContent;
+    assert.deepEqual(["delivery", "invoice", "difference", "direction"].map(cell), ["3", "未知", "未知", "待核对"]);
+    assert.match(shell.state("ov-quantity-rows"), reason);
+    await shell.click(shell.query("#ov-quantity-rows button"));
+    const invoice = shell.query('#ov-quantity-lines [data-side="invoice"]');
+    assert.match(invoice.textContent, /蓝票.*1\.000 件.*share.*未计入/);
+    assert.match(invoice.textContent, reason);
+    await shell.click(invoice.querySelector('[data-ov-action="source"]'));
+    for (const id of ["bill", "face", "share", "rs", "rl1", "r1"]) assert.ok(shell.query('#ov-trace-rows [data-id="' + id + '"]'), id);
+    assert.equal(shell.pending, null);
+  });
+}
+
+for (const [name, code, reason] of [
+  ["同一来源两份超限", "allocation_exceeds_source", /累计.*超过/],
+  ["两张实票共用一个来源超限", "allocation_exceeds_source", /累计.*超过/],
+  ["同一票面申请物料矛盾", "allocation_material_mismatch", /物料/],
+  ["草稿缺金额", "request_amount_missing", /草稿|未确认/],
+]) {
+  test("F5 聚合拒算后可见已知小计和冲突明细 · " + name, async t => {
+    const data = quantityFixture();
+    const copy = (table, id, extra) => table.push(row(id, { ...table[0].values, ...extra }));
+    if (name === "草稿缺金额") {
+      data.invoice_requests[0].values.status = "draft";
+      Object.assign(data.invoice_request_lines[0].values, { net_amount: null, tax_amount: null, gross_amount: null });
+    } else if (name.startsWith("两张")) {
+      copy(data.actual_invoices, "bill2", { invoice_no: "DLV-2" });
+      copy(data.actual_invoice_lines, "face2", { invoice: "bill2" });
+      copy(data.invoice_allocations, "share2", { invoice: "bill2", actual_line: "face2" });
+    } else {
+      Object.assign(data.actual_invoice_lines[0].values, { material: null, quantity: "2", net_amount: "2000", gross_amount: "2000" });
+      if (code === "allocation_material_mismatch") {
+        data.materials[1].values.unit = "件";
+        copy(data.obligations, "other", { material: "mat2", source_key: "other" });
+        copy(data.invoice_request_lines, "rl2", { order: 2, material: "mat2" });
+        copy(data.invoice_request_sources, "rs2", { request_line: "rl2", obligation: "other" });
+        copy(data.invoice_allocations, "share2", { application_source: "rs2", obligation: "other" });
+      } else copy(data.invoice_allocations, "share2", {});
+    }
+    assert.throws(() => invoiceFactsFromRows(data), { code });
+    const host = store(data), shell = await mount(host);
+    t.after(() => shell.dom.window.close());
+    await shell.open();
+    assert.equal(shell.snapshot(), null);
+    await shell.change("ov-as-of", "2026-03-31");
+    await shell.change("ov-package", "pkg1");
+    const expanded = new Promise(resolve => shell.$("ov-quantity").addEventListener("toggle", resolve, { once: true }));
+    await shell.click(shell.query("#ov-quantity > summary"));
+    await expanded;
+    const reads = host.reads.length;
+    const groups = shell.queryAll("#ov-quantity-rows tr");
+    assert.equal(groups.length, code === "allocation_material_mismatch" ? 2 : 1);
+    for (const group of groups) {
+      const cell = key => group.querySelector('[data-quantity="' + key + '"]').textContent;
+      if (group.dataset.material === "mat1") assert.equal(cell("delivery"), "3");
+      assert.deepEqual(["invoice", "difference", "direction"].map(cell), ["未知", "未知", "待核对"]);
+      assert.match(group.textContent, reason);
+    }
+    await shell.change("ov-material", "mat1");
+    assert.equal(shell.query('#ov-quantity-rows [data-quantity="difference"]').textContent, "未知");
+    await shell.click(shell.query("#ov-quantity-rows button"));
+    const invoices = shell.queryAll('#ov-quantity-lines [data-side="invoice"]');
+    assert.equal(invoices.length, code === "allocation_exceeds_source" ? 2 : 1);
+    for (const part of invoices) {
+      assert.match(part.textContent, /未计入/);
+      assert.match(part.textContent, reason);
+      await shell.click(part.querySelector('[data-ov-action="source"]'));
+      assert.ok(shell.query('#ov-trace-rows [data-id="rs"]'));
+      assert.ok(shell.query('#ov-trace-rows [data-id="' + part.dataset.id + '"]'));
+    }
+    assert.equal(host.reads.length, reads);
+    assert.equal(shell.pending, null);
+  });
+}
+
+for (const [name, code, reason] of [
+  ["票据代码与号码重复", "invoice_duplicate_identity", /票据身份重复/],
+  ["同一交付行累计退回超额", "delivery_return_excess", /退回.*超过/],
+  ["已分配实票缺票面", "invoice_lines_empty", /票面行缺失/],
+]) {
+  test("F6 F7 首开核对保留已知小计及冲突来源 · " + name, async t => {
+    const data = quantityFixture();
+    if (code === "invoice_duplicate_identity") {
+      data.actual_invoices.push(row("bill2", { ...data.actual_invoices[0].values }));
+      data.actual_invoice_lines.push(row("face2", { ...data.actual_invoice_lines[0].values, invoice: "bill2" }));
+      data.invoice_allocations.push(row("share2", { ...data.invoice_allocations[0].values, invoice: "bill2", actual_line: "face2",
+        owner_kind: "obligation", application_source: null }));
+    } else if (code === "delivery_return_excess") {
+      for (const id of ["11", "12"]) {
+        data.delivery_documents.push(document(id, "delivery_confirmed", "RETURN-" + id, "2026-02-" + id));
+        data.delivery_lines.push(line(id, 1, "2", null, { purpose: "salesReturn", original_line: "l_dlv1_1" }));
+        data.delivery_sources.push(row("ds" + id, { owner_line: "l_" + id + "_1", order: 1, obligation: "obl1", quantity: "2" }));
+      }
+    } else data.actual_invoice_lines.length = 0;
+    if (code === "delivery_return_excess") assert.throws(() => deliveryFactsFromRows(data), { code });
+    else assert.throws(() => invoiceFactsFromRows(data), { code });
+    const host = store(data), shell = await mount(host);
+    t.after(() => shell.dom.window.close());
+    await shell.open();
+    assert.equal(shell.snapshot(), null);
+    await shell.change("ov-as-of", "2026-03-31");
+    await shell.change("ov-package", "pkg1");
+    await shell.change("ov-material", "mat1");
+    const expanded = new Promise(resolve => shell.$("ov-quantity").addEventListener("toggle", resolve, { once: true }));
+    await shell.click(shell.query("#ov-quantity > summary"));
+    await expanded;
+    const groups = shell.queryAll("#ov-quantity-rows tr");
+    assert.ok(groups.some(group => group.querySelector('[data-quantity="delivery"]').textContent === "3"));
+    assert.ok(groups.every(group => group.querySelector('[data-quantity="difference"]').textContent === "未知"));
+    assert.match(shell.state("ov-quantity-rows"), reason);
+    const ids = [];
+    for (const group of groups) {
+      await shell.click(group.querySelector("button"));
+      for (const part of shell.queryAll("#ov-quantity-lines tr").filter(tr => reason.test(tr.textContent))) {
+        ids.push(part.dataset.id);
+        assert.match(part.textContent, /未计入/);
+        await shell.click(part.querySelector('[data-ov-action="source"]'));
+        const refs = shell.queryAll("#ov-trace-rows tr").map(tr => tr.dataset.id);
+        if (code === "delivery_return_excess") {
+          assert.ok(refs.includes("l_dlv1_1"));
+          assert.ok(refs.includes(part.dataset.id));
+        } else {
+          assert.ok(refs.includes(part.dataset.id === "face2" ? "share2" : "share"));
+          assert.ok(refs.includes(part.dataset.id === "face2" ? "bill2" : "bill"));
+        }
+      }
+    }
+    assert.deepEqual(ids.sort(), code === "delivery_return_excess" ? ["l_11_1", "l_12_1"]
+      : code === "invoice_duplicate_identity" ? ["face", "face2"] : ["face"]);
+    assert.equal(shell.pending, null);
+  });
+}
+
+for (const missingAgreement of [true, false]) {
+  test("F8 F9 首开及筛选合同保留待核对来源 · " + (missingAgreement ? "实票未分配且缺合同" : "实际来源自指为指令"), async t => {
+    const data = quantityFixture();
+    if (missingAgreement) {
+      data.invoice_allocations.length = 0;
+      data.actual_invoices[0].values.agreement = null;
+      assert.doesNotThrow(() => deliveryFactsFromRows(data));
+      assert.doesNotThrow(() => invoiceFactsFromRows(data));
+    } else {
+      data.delivery_sources[1].values.instruction_source = "ds";
+      assert.throws(() => deliveryFactsFromRows(data), { code: "delivery_source_role" });
+    }
+    const shell = await mount(store(data));
+    t.after(() => shell.dom.window.close());
+    await shell.open();
+    await shell.change("ov-as-of", "2026-03-31");
+    await shell.change("ov-project", "proj1");
+    await shell.change("ov-package", "pkg1");
+    await shell.change("ov-material", "mat1");
+    const expanded = new Promise(resolve => shell.$("ov-quantity").addEventListener("toggle", resolve, { once: true }));
+    await shell.click(shell.query("#ov-quantity > summary"));
+    await expanded;
+    for (const contract of ["", "agr1"]) {
+      if (contract) await shell.change("ov-agreement", contract);
+      const groups = shell.queryAll("#ov-quantity-rows tr");
+      assert.equal(groups.length, missingAgreement ? 2 : 1);
+      const cell = (group, key) => group.querySelector('[data-quantity="' + key + '"]').textContent;
+      assert.ok(groups.every(group => cell(group, "difference") === "未知"));
+      assert.ok(groups.some(group => missingAgreement ? cell(group, "delivery") === "3" : cell(group, "invoice") === "1"));
+      const issue = groups.find(group => group.textContent.includes(missingAgreement ? "未分配" : "指令"));
+      await shell.click(issue.querySelector("button"));
+      const part = shell.query('#ov-quantity-lines tr[data-id="' + (missingAgreement ? "face" : "l_dlv1_1") + '"]');
+      assert.match(part.textContent, /未计入/);
+      await shell.click(part.querySelector('[data-ov-action="source"]'));
+      const refs = shell.queryAll("#ov-trace-rows tr").map(tr => tr.dataset.id);
+      assert.ok(refs.includes(missingAgreement ? "bill" : "ds"));
+    }
+  });
+}
+
+for (const field of ["project", "material", "package"]) {
+  test("F10 和缺包件项目票在筛选后保留原行及已知小计 · " + field, async t => {
+    const data = quantityFixture(), ticket = field === "package";
+    if (ticket) {
+      data.actual_invoices[0].values.package = null;
+      Object.assign(data.invoice_allocations[0].values, { owner_kind: "project", application_source: null, obligation: null, package: null });
+      assert.doesNotThrow(() => invoiceFactsFromRows(data));
+    } else {
+      data.delivery_lines[2].values[field] = null;
+      assert.throws(() => deliveryFactsFromRows(data), { code: field === "project" ? "delivery_project_snapshot" : "id_format" });
+    }
+    const host = store(data), shell = await mount(host);
+    t.after(() => shell.dom.window.close());
+    await shell.open();
+    await shell.change("ov-as-of", "2026-03-31");
+    const expanded = new Promise(resolve => shell.$("ov-quantity").addEventListener("toggle", resolve, { once: true }));
+    await shell.click(shell.query("#ov-quantity > summary"));
+    await expanded;
+    const reads = host.reads.length;
+    for (const filtered of [false, true]) {
+      if (filtered) for (const [key, id] of [["project", "proj1"], ["agreement", "agr1"], ["package", "pkg1"], ["material", "mat1"]])
+        await shell.change("ov-" + key, id);
+      const groups = shell.queryAll("#ov-quantity-rows tr").filter(tr => tr.dataset.package !== "pkg2");
+      const cell = (group, key) => group.querySelector('[data-quantity="' + key + '"]').textContent;
+      assert.ok(groups.some(group => ticket ? cell(group, "delivery") === "3" : cell(group, "invoice") === "1"));
+      assert.ok(groups.every(group => cell(group, "difference") === "未知"));
+      const problem = groups.find(group => group.textContent.includes(ticket ? "未归属包件" : field === "project" ? "交付原行缺少项目快照" : "交付原行物料"));
+      await shell.click(problem.querySelector("button"));
+      const part = shell.query('#ov-quantity-lines tr[data-id="' + (ticket ? "face" : "l_dlv1_1") + '"]');
+      assert.match(part.textContent, /未计入/);
+      await shell.click(part.querySelector('[data-ov-action="source"]'));
+      const ids = shell.queryAll("#ov-trace-rows tr").map(tr => tr.dataset.id);
+      for (const id of ticket ? ["bill", "share", "face"] : ["dlv1", "ds", "l_dlv1_1"]) assert.ok(ids.includes(id));
+    }
+    assert.equal(host.reads.length, reads);
+  });
+}
+
+test("F11 仅有合同的实际票面在合同及项目包件物料筛选后仍可独立追溯", async t => {
+  const data = quantityFixture();
+  data.invoice_allocations.length = 0;
+  data.actual_invoices[0].values.package = null;
+  assert.doesNotThrow(() => deliveryFactsFromRows(data));
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  const host = store(data), shell = await mount(host);
+  t.after(() => shell.dom.window.close());
+  await shell.open();
+  await shell.change("ov-as-of", "2026-03-31");
+  await shell.change("ov-agreement", "agr1");
+  const expanded = new Promise(resolve => shell.$("ov-quantity").addEventListener("toggle", resolve, { once: true }));
+  await shell.click(shell.query("#ov-quantity > summary"));
+  await expanded;
+  const reads = host.reads.length;
+  for (const filtered of [false, true]) {
+    if (filtered) for (const [key, id] of [["project", "proj1"], ["package", "pkg1"], ["material", "mat1"]])
+      await shell.change("ov-" + key, id);
+    const groups = shell.queryAll("#ov-quantity-rows tr");
+    const known = groups.find(group => group.dataset.package === "pkg1");
+    assert.deepEqual(["delivery", "invoice", "difference", "direction"].map(key =>
+      known.querySelector('[data-quantity="' + key + '"]').textContent), ["3", "未知", "未知", "待核对"]);
+    const unassigned = groups.filter(group => !group.dataset.package);
+    assert.equal(unassigned.length, 1);
+    await shell.click(unassigned[0].querySelector("button"));
+    const part = shell.query('#ov-quantity-lines tr[data-id="face"]');
+    assert.match(part.textContent, /1\.000 件.*未计入.*未分配/);
+    assert.equal(part.querySelector("[data-document-id]").dataset.documentId, "bill");
+    await shell.click(part.querySelector('[data-ov-action="source"]'));
+    const refs = shell.queryAll("#ov-trace-rows tr").map(tr => tr.dataset.id);
+    for (const id of ["bill", "face", "agr1"]) assert.ok(refs.includes(id));
+    assert.ok(!refs.includes("pkg1") && !refs.includes("proj1"));
+  }
+  assert.equal(host.reads.length, reads);
+});
+
+for (const contractOnly of [false, true]) {
+  test("F12 聚合拒算时可查仅存的票头和原始版本 · " + (contractOnly ? "仅合同" : "合同和包件"), async t => {
+    const data = quantityFixture();
+    data.invoice_allocations = [];
+    data.actual_invoice_lines = [];
+    if (contractOnly) data.actual_invoices[0].values.package = null;
+    assert.throws(() => invoiceFactsFromRows(data), { code: "invoice_lines_empty" });
+    const host = store(data), shell = await mount(host);
+    t.after(() => shell.dom.window.close());
+    await shell.open();
+    assert.equal(shell.snapshot(), null);
+    await shell.change("ov-as-of", "2026-03-31");
+    const expanded = new Promise(resolve => shell.$("ov-quantity").addEventListener("toggle", resolve, { once: true }));
+    await shell.click(shell.query("#ov-quantity > summary"));
+    await expanded;
+    const reads = host.reads.length;
+    for (const filtered of [false, true]) {
+      if (filtered) for (const [key, value] of [["project", "proj1"], ["agreement", "agr1"], ["package", "pkg1"], ["material", "mat1"]])
+        await shell.change("ov-" + key, value);
+      const known = shell.query('#ov-quantity-rows tr[data-package="pkg1"][data-material="mat1"]');
+      assert.deepEqual(["delivery", "invoice", "difference", "direction"].map(key =>
+        known.querySelector('[data-quantity="' + key + '"]').textContent), ["3", "未知", "未知", "待核对"]);
+      assert.match(known.textContent, /票面行缺失/);
+      const pending = shell.queryAll('#ov-quantity-rows tr[data-material=""]');
+      assert.equal(pending.length, 1);
+      assert.equal(pending[0].dataset.package, contractOnly ? "" : "pkg1");
+      await shell.click(pending[0].querySelector("button"));
+      const part = shell.query('#ov-quantity-lines tr[data-side="invoice"]');
+      assert.match(part.textContent, /蓝票.*票头.*DLV-1.*2026-02-10.*bill.*票面行缺失.*未计入/);
+      assert.doesNotMatch(part.textContent, /第 .*行 ·/);
+      assert.ok(!part.dataset.id);
+      const open = part.querySelector('[data-document-id="bill"]');
+      await shell.click(open);
+      assert.equal(shell.located.entry.document.id, "bill");
+      assert.equal(shell.located.entry.document.entity, "actual_invoices");
+      assert.equal(shell.canLocateDocument(shell.located.entry.document, open), true);
+      await shell.click(part.querySelector('[data-ov-action="source"]'));
+      assert.equal(shell.query('#ov-trace-rows [data-id="bill"]').dataset.revision, "1");
+      const ids = shell.queryAll("#ov-trace-rows tr").map(tr => tr.dataset.id);
+      assert.ok(ids.includes("agr1") && ids.includes("pkg1") === !contractOnly);
+      assert.ok(!ids.some(id => ["mat1", "face", "share", "rs"].includes(id)));
+    }
+    await shell.change("ov-quantity-search", "bill");
+    assert.equal(shell.queryAll("#ov-quantity-rows tr").length, 1);
+    assert.equal(host.reads.length, reads);
+  });
+}
+
+test("F13 仅凭原蓝关联的红票头在筛选前后独立追溯，原蓝已计入小计", async t => {
+  const data = quantityFixture();
+  data.actual_invoices.push(row("red2", { ...data.actual_invoices[0].values, invoice_no: "R-2", date: "2026-02-12",
+    direction: "red", original_invoice: "bill", package: null, agreement: null }));
+  assert.throws(() => invoiceFactsFromRows(data), { code: "invoice_lines_empty" });
+  const host = store(data), shell = await mount(host);
+  t.after(() => shell.dom.window.close());
+  await shell.open();
+  await shell.change("ov-as-of", "2026-03-31");
+  const expanded = new Promise(resolve => shell.$("ov-quantity").addEventListener("toggle", resolve, { once: true }));
+  await shell.click(shell.query("#ov-quantity > summary"));
+  await expanded;
+  const reads = host.reads.length;
+  for (const filtered of [false, true]) {
+    if (filtered) for (const [key, value] of [["project", "proj1"], ["agreement", "agr1"], ["package", "pkg1"], ["material", "mat1"]])
+      await shell.change("ov-" + key, value);
+    const known = shell.query('#ov-quantity-rows tr[data-package="pkg1"][data-material="mat1"]');
+    assert.deepEqual(["delivery", "invoice", "difference", "direction"].map(key =>
+      known.querySelector('[data-quantity="' + key + '"]').textContent), ["3", "1", "未知", "待核对"]);
+    assert.match(known.textContent, /红票.*票面行缺失/);
+    const pending = shell.query('#ov-quantity-rows tr[data-package=""][data-material=""]');
+    assert.match(pending.textContent, /项目 未明确.*合同 未明确.*包件 未明确/);
+    await shell.click(pending.querySelector("button"));
+    const part = shell.query('#ov-quantity-lines tr[data-side="invoice"]');
+    assert.match(part.textContent, /红票.*仅票头.*R-2.*票面行缺失.*未计入/);
+    assert.equal(part.querySelector("[data-document-id]").dataset.documentId, "red2");
+    await shell.click(part.querySelector('[data-ov-action="source"]'));
+    assert.deepEqual(shell.queryAll("#ov-trace-rows tr").map(tr => [tr.dataset.id, tr.dataset.revision]).sort(), [["bill", "1"], ["red2", "1"]]);
+  }
+  await shell.change("ov-quantity-search", "R-2");
+  assert.equal(shell.queryAll("#ov-quantity-rows tr").length, 1);
+  assert.equal(host.reads.length, reads);
+});
+
+test("F14 红票已有未分配数量票面，筛选前后保留原蓝小计、独立原行和真实来源", t => verifyPendingRedFace(t, "physicalReturn"));
+test("F15 未分类红票在筛选前后均保留登记原行、未知效果和直接原蓝", t => verifyPendingRedFace(t, null));
+
+async function verifyPendingRedFace(t, redKind) {
+  const data = quantityFixture();
+  Object.assign(data.actual_invoices[0].values, { package: null, agreement: null });
+  data.actual_invoices.push(row("red", { ...data.actual_invoices[0].values, invoice_no: "R-3", date: "2026-02-12",
+    direction: "red", original_invoice: "bill" }));
+  data.actual_invoice_lines.push(row("return_face", { ...data.actual_invoice_lines[0].values, invoice: "red",
+    red_kind: redKind, quantity: "0.500", net_amount: "500", gross_amount: "500" }));
+  assert.doesNotThrow(() => invoiceFactsFromRows(data));
+  const host = store(data), shell = await mount(host);
+  t.after(() => shell.dom.window.close());
+  await shell.open();
+  await shell.change("ov-as-of", "2026-03-31");
+  const expanded = new Promise(resolve => shell.$("ov-quantity").addEventListener("toggle", resolve, { once: true }));
+  await shell.click(shell.query("#ov-quantity > summary"));
+  await expanded;
+  const reads = host.reads.length;
+  for (const filtered of [false, true]) {
+    if (filtered) for (const [key, value] of [["project", "proj1"], ["agreement", "agr1"], ["package", "pkg1"], ["material", "mat1"]])
+      await shell.change("ov-" + key, value);
+    const known = shell.query('#ov-quantity-rows tr[data-package="pkg1"][data-material="mat1"]');
+    assert.deepEqual(["delivery", "invoice", "difference", "direction"].map(key =>
+      known.querySelector('[data-quantity="' + key + '"]').textContent), ["3", "1", "未知", "待核对"]);
+    assert.match(known.textContent, redKind ? /红票.*未分配/ : /红票.*未分类/);
+    assert.doesNotMatch(known.textContent, /票面行缺失/);
+    const pending = shell.query('#ov-quantity-rows tr[data-package=""][data-material="mat1"]');
+    await shell.click(pending.querySelector("button"));
+    const part = shell.query('#ov-quantity-lines tr[data-id="return_face"]');
+    if (!redKind) {
+      assert.match(part.textContent, /红票未分类.*R-3.*0\.500 件.*未知.*无分配.*未知.*未计入.*未分类/);
+      assert.doesNotMatch(known.textContent + part.textContent, /数量红冲|折让/);
+    } else assert.match(part.textContent, /数量红冲.*R-3.*0\.500 件.*-0\.5.*无分配.*-0\.5.*未计入.*未分配/);
+    assert.doesNotMatch(part.textContent, /票面行缺失/);
+    await shell.click(part.querySelector('[data-document-id="red"]'));
+    assert.equal(shell.located.entry.document.id, "red");
+    await shell.click(part.querySelector('[data-ov-action="source"]'));
+    assert.deepEqual(shell.queryAll("#ov-trace-rows tr").map(tr => tr.dataset.id).sort(), ["bill", "mat1", "red", "return_face"]);
+  }
+  assert.equal(host.reads.length, reads);
+}

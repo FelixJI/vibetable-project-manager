@@ -484,6 +484,11 @@ export interface ActualInvoiceRegistration {
   readonly lines: readonly ActualInvoiceLineInput[];
 }
 
+/** 和全图校验相同的代码、号码组合，仅用于查重，不能据此推断业务归属。 */
+export function invoiceIdentityKey(invoiceCode: string | null, invoiceNo: string): string {
+  return JSON.stringify([invoiceCode, invoiceNo]);
+}
+
 function sameInvoiceIdentity(
   left: Pick<ActualInvoice, "invoiceCode" | "invoiceNo">,
   right: { readonly invoiceCode?: string | null; readonly invoiceNo: string },
@@ -1907,6 +1912,170 @@ export function invoiceRequestRemainder(facts: InvoiceFacts, requestId: string):
   return { requestId: request.id, direction: request.direction, status: request.status, lines };
 }
 
+function assertRequestCoverage(line: InvoiceRequestLine, sources: readonly InvoiceRequestSource[]): void {
+  if (!requestLineAmountsKnown(line))
+    throw new DomainError("request_amount_missing", `申请行 ${line.id} 金额未知却已有来源分配`);
+  const qty = sources.reduce((acc, source) => acc + qtyScaled(source.quantity), 0n);
+  const net = sources.reduce((acc, source) => acc + BigInt(source.netAmount), 0n);
+  const tax = sources.reduce((acc, source) => acc + BigInt(source.taxAmount), 0n);
+  const gross = sources.reduce((acc, source) => acc + BigInt(source.grossAmount), 0n);
+  if (
+    qty !== qtyScaled(line.quantity ?? "0") ||
+    net !== BigInt(line.expectedNetAmount as string) ||
+    tax !== BigInt(line.expectedTaxAmount as string) ||
+    gross !== BigInt(line.expectedGrossAmount as string)
+  )
+    throw new DomainError("request_source_conservation", `申请行 ${line.id} 来源数量/金额不守恒（必须全额覆盖）`);
+}
+
+function assertLineAllocations(invoice: ActualInvoice, line: ActualInvoiceLine, allocations: readonly InvoiceAllocation[]): void {
+  let usedQty = 0n;
+  let usedNet = 0n;
+  let usedTax = 0n;
+  let usedGross = 0n;
+  for (const allocation of allocations) {
+    usedQty += qtyScaled(allocation.quantityEffect);
+    usedNet += BigInt(allocation.netAmount);
+    usedTax += BigInt(allocation.taxAmount);
+    usedGross += BigInt(allocation.grossAmount);
+  }
+  const effect = actualLineEffects(invoice, line);
+  const checks: ReadonlyArray<[bigint, bigint, string]> = [
+    [qtyScaled(effect.quantityEffect), usedQty, "数量效果"],
+    [BigInt(effect.netEffect), usedNet, "净额"],
+    [BigInt(effect.taxEffect), usedTax, "税额"],
+    [BigInt(effect.grossEffect), usedGross, "总额"],
+  ];
+  for (const [total, used, label] of checks) {
+    const fits = total === 0n ? used === 0n : absBig(used) <= absBig(total) && (used === 0n || (used < 0n) === (total < 0n));
+    if (!fits)
+      throw new DomainError("allocation_conservation", `票据行 ${line.id} 归属${label}不守恒/反向`);
+  }
+  if (invoice.direction === "red") {
+    if (line.redKind !== "priceDiscount" && line.redKind !== "physicalReturn")
+      throw new DomainError("red_kind_required", "已被归属的红票行 redKind 未分类（null/未知）必须拒绝，不能当 skip");
+    if (line.redKind === "priceDiscount" && usedQty !== 0n)
+      throw new DomainError("allocation_qty_effect", "priceDiscount 票面行的归属数量效果必须恒为 0");
+    const net = BigInt(effect.netEffect);
+    const tax = BigInt(effect.taxEffect);
+    const gross = BigInt(effect.grossEffect);
+    if (net > 0n || tax > 0n || gross > 0n || (line.redKind === "physicalReturn" && qtyScaled(effect.quantityEffect) > 0n))
+      throw new DomainError("red_effect_inconsistent", "已被归属的红票行 signed 效果必须方向一致（金额非正、退回数量非正）");
+  }
+}
+
+function assertSourceCapacity(facts: InvoiceFacts, line: InvoiceRequestLine, source: InvoiceRequestSource): void {
+  if (line.basis === "quantity") {
+    const total = qtyScaled(source.quantity);
+    const executed = executedQuantityOfSource(facts, source);
+    const closed = effectiveClosedOfSource(facts, source);
+    if (executed + closed > total)
+      throw new DomainError("allocation_exceeds_source", `申请来源 ${source.id} 执行 E + 关闭 C 超过份额`);
+  } else {
+    const fulfilled = fulfillmentsOfSource(facts, source.id);
+    const closed = closuresOfSource(facts, source.id);
+    if (
+      closed.closedQuantity !== 0n ||
+      fulfilled.net + closed.closedNet > BigInt(source.netAmount) ||
+      fulfilled.tax + closed.closedTax > BigInt(source.taxAmount) ||
+      fulfilled.gross + closed.closedGross > BigInt(source.grossAmount)
+    )
+      throw new DomainError("fulfill_exceeds_expected", `申请来源 ${source.id} 累计兑现与关闭超过其范围`);
+  }
+}
+
+/** 数量核对只报告关联错误，不返回可用于写入的事实。以整个来源、票面或原蓝分配为核验范围，不能按显示顺序截去超额。 */
+export function invoiceAllocationIssues(facts: InvoiceFacts): Map<string, string[]> {
+  const issues = new Map<string, string[]>();
+  function flag(shares: readonly InvoiceAllocation[], reason: string) {
+    for (const share of shares) {
+      const messages = issues.get(share.id) ?? [];
+      messages.push(reason);
+      issues.set(share.id, messages);
+    }
+  }
+  function check(shares: readonly InvoiceAllocation[], reason: string, verify: () => void) {
+    try { verify(); }
+    catch (error) {
+      if (!(error instanceof DomainError || error instanceof SyntaxError || error instanceof RangeError)) throw error;
+      flag(shares, reason);
+    }
+  }
+
+  const requests = byId(facts.requests), lines = byId(facts.requestLines), sources = byId(facts.requestSources);
+  const invoices = byId(facts.invoices), faces = byId(facts.invoiceLines);
+  const bySource = groupBy(facts.allocations, share => share.owner.kind === "requestSource" ? share.owner.requestSourceId : null);
+  const byLine = groupBy(facts.requestSources, source => source.requestLineId);
+  const events = groupBy(facts.adjustments, event => "requestSourceId" in event ? event.requestSourceId : null);
+  for (const [lineId, portions] of byLine) {
+    const shares = portions.flatMap(source => bySource.get(source.id) ?? []);
+    if (!shares.length) continue;
+    const line = lines.get(lineId), request = line && requests.get(line.requestId);
+    if (!line || !request) { flag(shares, "申请行、状态或确认日期无法核实"); continue; }
+    if (request.status === "draft") flag(shares, "截至日申请仍为草稿，未确认");
+    check(shares, "申请行金额缺失或来源数量、金额合计与申请行不符", () => assertRequestCoverage(line, portions));
+    for (const source of portions) {
+      const assigned = bySource.get(source.id);
+      if (!assigned) continue;
+      const recorded = events.get(source.id) ?? [];
+      const adjustments = recorded.filter(event => event.date !== null);
+      if (adjustments.length !== recorded.length) flag(assigned, "申请来源处置缺少日期");
+      const scope = { ...facts, requests: [request], requestLines: [line], allocations: assigned, adjustments,
+        invoices: assigned.flatMap(share => invoices.get(share.invoiceId) ?? []) };
+      check(assigned, "累计执行与关闭超过申请来源份额或无法核实", () => assertSourceCapacity(scope, line, source));
+    }
+  }
+  for (const [sourceId, shares] of bySource) if (!sources.has(sourceId)) flag(shares, "申请来源缺失或无法核实");
+
+  for (const [lineId, shares] of groupBy(facts.allocations, share => share.lineId)) {
+    const face = faces.get(lineId), invoice = face && invoices.get(face.invoiceId);
+    if (!face || !invoice) { flag(shares, "实票原单或票面行无法核实"); continue; }
+    check(shares, "票面行分配的数量或金额不守恒", () => assertLineAllocations(invoice, face, shares));
+    const portions = shares.flatMap(share => share.owner.kind === "requestSource" ? sources.get(share.owner.requestSourceId) ?? [] : []);
+    const requestLines = portions.flatMap(source => lines.get(source.requestLineId) ?? []);
+    if (requestLines.some(line => line.basis === "quantity")) {
+      const scope = { ...facts, allocations: shares, requestSources: portions, requestLines };
+      check(shares, "同一票面行的数量归属物料或单位冲突", () => assertQuantityMatch(scope, face.materialId, face.faceUnit, [face]));
+    }
+  }
+
+  // 同一票头的所有分配（含其申请及原蓝）须指向兼容的合同，不能按票面行分别通过。
+  const originals = byId(facts.allocations);
+  for (const [invoiceId, shares] of groupBy(facts.allocations, share => share.invoiceId)) {
+    const invoice = invoices.get(invoiceId);
+    if (!invoice) continue;
+    const anchors = shares.flatMap(share => share.originalBlueAllocationId ? originals.get(share.originalBlueAllocationId) ?? [] : []);
+    const allocations = shares.concat(anchors);
+    const requestSources = allocations.flatMap(share => share.owner.kind === "requestSource" ? sources.get(share.owner.requestSourceId) ?? [] : []);
+    const requestLines = requestSources.flatMap(source => lines.get(source.requestLineId) ?? []);
+    const scope = { ...facts, allocations, requestSources, requestLines,
+      requests: requestLines.flatMap(line => requests.get(line.requestId) ?? []),
+      invoices: anchors.flatMap(anchor => invoices.get(anchor.invoiceId) ?? []),
+      invoiceLines: anchors.flatMap(anchor => faces.get(anchor.lineId) ?? []) };
+    check(shares, "同一实票的合同归属冲突", () => assertInvoiceContracts(scope, invoice, []));
+  }
+
+  // 仅同一原蓝分配参与共桶，其他原蓝的错误或预留不得影响此处。
+  const reservations = groupBy(facts.requestSources, source => source.originalBlueAllocationId);
+  for (const [anchor, shares] of groupBy(facts.allocations, share => share.originalBlueAllocationId)) {
+    const original = originals.get(anchor);
+    if (!original) { flag(shares, "原蓝归属缺失"); continue; }
+    const requestSources = reservations.get(anchor) ?? [];
+    const requestLines = [...new Set(requestSources.flatMap(source => lines.get(source.requestLineId) ?? []))];
+    const adjustments = requestSources.flatMap(source => events.get(source.id) ?? []);
+    if (adjustments.some(event => !event.date) || requestLines.some(line => !requests.has(line.requestId))) {
+      flag(shares, "原蓝归属的申请预留状态或处置日期无法核实"); continue;
+    }
+    const allocations = [original, ...shares];
+    const relevant = { ...facts, requestSources, requestLines, adjustments, allocations,
+      requests: [...new Set(requestLines.flatMap(line => requests.get(line.requestId) ?? []))],
+      invoices: allocations.flatMap(share => invoices.get(share.invoiceId) ?? []),
+      invoiceLines: allocations.flatMap(share => faces.get(share.lineId) ?? []) };
+    check(shares, "原蓝归属的累计红冲与预留超限或无法核实", () => assertRedBudgetBucket(relevant, anchor));
+  }
+  return issues;
+}
+
 // ============================== 全图验证（最终事实集；异常 raw 票不阻断） ==============================
 
 export function validateInvoiceFacts(facts: InvoiceFacts): void {
@@ -1957,7 +2126,7 @@ export function validateInvoiceFacts(facts: InvoiceFacts): void {
   const identities = new Set<string>();
   for (const invoice of facts.invoices) {
     validateActualInvoice(invoice);
-    const identity = JSON.stringify([invoice.invoiceCode, invoice.invoiceNo]);
+    const identity = invoiceIdentityKey(invoice.invoiceCode, invoice.invoiceNo);
     if (identities.has(identity))
       throw new DomainError("invoice_duplicate_identity", `票据号码+代码组合重复：${identity}`);
     identities.add(identity);
@@ -2005,19 +2174,7 @@ export function validateInvoiceFacts(facts: InvoiceFacts): void {
   for (const line of facts.requestLines) {
     const sources = sourcesByLine.get(line.id) ?? [];
     if (sources.length === 0) continue; // 未 sourcing 是显式可解释状态，不阻断
-    if (!requestLineAmountsKnown(line))
-      throw new DomainError("request_amount_missing", `申请行 ${line.id} 金额未知却已有来源分配`);
-    const qty = sources.reduce((acc, source) => acc + qtyScaled(source.quantity), 0n);
-    const net = sources.reduce((acc, source) => acc + BigInt(source.netAmount), 0n);
-    const tax = sources.reduce((acc, source) => acc + BigInt(source.taxAmount), 0n);
-    const gross = sources.reduce((acc, source) => acc + BigInt(source.grossAmount), 0n);
-    if (
-      qty !== qtyScaled(line.quantity ?? "0") ||
-      net !== BigInt(line.expectedNetAmount as string) ||
-      tax !== BigInt(line.expectedTaxAmount as string) ||
-      gross !== BigInt(line.expectedGrossAmount as string)
-    )
-      throw new DomainError("request_source_conservation", `申请行 ${line.id} 来源数量/金额不守恒（必须全额覆盖）`);
+    assertRequestCoverage(line, sources);
   }
   // —— 内部归属：行归属闭合、owner 关系、锚点、守恒与方向 ——
   const invoiceLines = byId(facts.invoiceLines);
@@ -2077,67 +2234,19 @@ export function validateInvoiceFacts(facts: InvoiceFacts): void {
     if (!allocations) continue; // 仅登记（含异常 raw 票/未归属）不做守卫阻断
     const invoice = invoices.get(line.invoiceId);
     if (!invoice) continue;
-    let usedQty = 0n;
-    let usedNet = 0n;
-    let usedTax = 0n;
-    let usedGross = 0n;
-    for (const allocation of allocations) {
-      usedQty += qtyScaled(allocation.quantityEffect);
-      usedNet += BigInt(allocation.netAmount);
-      usedTax += BigInt(allocation.taxAmount);
-      usedGross += BigInt(allocation.grossAmount);
-    }
-    const effect = actualLineEffects(invoice, line);
-    const checks: ReadonlyArray<[bigint, bigint, string]> = [
-      [qtyScaled(effect.quantityEffect), usedQty, "数量效果"],
-      [BigInt(effect.netEffect), usedNet, "净额"],
-      [BigInt(effect.taxEffect), usedTax, "税额"],
-      [BigInt(effect.grossEffect), usedGross, "总额"],
-    ];
-    for (const [total, used, label] of checks) {
-      const fits = total === 0n ? used === 0n : absBig(used) <= absBig(total) && (used === 0n || (used < 0n) === (total < 0n));
-      if (!fits)
-        throw new DomainError("allocation_conservation", `票据行 ${line.id} 归属${label}不守恒/反向`);
-    }
-    if (invoice.direction === "red") {
-      if (line.redKind !== "priceDiscount" && line.redKind !== "physicalReturn")
-        throw new DomainError("red_kind_required", "已被归属的红票行 redKind 未分类（null/未知）必须拒绝，不能当 skip");
-      if (line.redKind === "priceDiscount" && usedQty !== 0n)
-        throw new DomainError("allocation_qty_effect", "priceDiscount 票面行的归属数量效果必须恒为 0");
-      const net = BigInt(effect.netEffect);
-      const tax = BigInt(effect.taxEffect);
-      const gross = BigInt(effect.grossEffect);
-      if (net > 0n || tax > 0n || gross > 0n || (line.redKind === "physicalReturn" && qtyScaled(effect.quantityEffect) > 0n))
-        throw new DomainError("red_effect_inconsistent", "已被归属的红票行 signed 效果必须方向一致（金额非正、退回数量非正）");
-    }
+    assertLineAllocations(invoice, line, allocations);
   }
   // —— 申请执行约束（按来源；E+C≤份额与 E+C≤Q；兑现不超范围） ——
   for (const source of facts.requestSources) {
     const line = requestLines.get(source.requestLineId);
     if (!line) continue;
-    if (line.basis === "quantity") {
-      const total = qtyScaled(source.quantity);
-      const executed = executedQuantityOfSource(facts, source);
-      const closed = effectiveClosedOfSource(facts, source);
-      if (executed + closed > total)
-        throw new DomainError("allocation_exceeds_source", `申请来源 ${source.id} 执行 E + 关闭 C 超过份额`);
-      if (line.quantity !== null) {
-        const lineTotal = qtyScaled(line.quantity);
-        const lineExecuted = executedQuantityOfLine(facts, line);
-        const lineClosed = (sourcesByLine.get(line.id) ?? []).reduce((acc, candidate) => acc + effectiveClosedOfSource(facts, candidate), 0n);
-        if (lineExecuted + lineClosed > lineTotal)
-          throw new DomainError("request_over_execution", `申请行 ${line.id} 执行 E + 关闭 C 超过申请数量 Q（E+C≤Q）`);
-      }
-    } else {
-      const fulfilled = fulfillmentsOfSource(facts, source.id);
-      const closed = closuresOfSource(facts, source.id);
-      if (
-        closed.closedQuantity !== 0n ||
-        fulfilled.net + closed.closedNet > BigInt(source.netAmount) ||
-        fulfilled.tax + closed.closedTax > BigInt(source.taxAmount) ||
-        fulfilled.gross + closed.closedGross > BigInt(source.grossAmount)
-      )
-        throw new DomainError("fulfill_exceeds_expected", `申请来源 ${source.id} 累计兑现与关闭超过其范围`);
+    assertSourceCapacity(facts, line, source);
+    if (line.basis === "quantity" && line.quantity !== null) {
+      const lineTotal = qtyScaled(line.quantity);
+      const lineExecuted = executedQuantityOfLine(facts, line);
+      const lineClosed = (sourcesByLine.get(line.id) ?? []).reduce((acc, candidate) => acc + effectiveClosedOfSource(facts, candidate), 0n);
+      if (lineExecuted + lineClosed > lineTotal)
+        throw new DomainError("request_over_execution", `申请行 ${line.id} 执行 E + 关闭 C 超过申请数量 Q（E+C≤Q）`);
     }
   }
   // —— 处置事件：唯一 id、结构、目标存在、类型匹配、不重复 ——
